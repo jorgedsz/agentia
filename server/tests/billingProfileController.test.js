@@ -488,3 +488,24 @@ test('the counter still may not move backwards once a company has issued', async
   assert.strictEqual(res.statusCode, 400);
   assert.match(res.body.error, /no puede retroceder/);
 });
+
+// ---------------------------------------------------------------------------
+// Emailing the invoice
+// ---------------------------------------------------------------------------
+
+test('the emailing switch and its copy are writable, and off/empty by default', () => {
+  assert.strictEqual(DEFAULTS.invoiceEmailEnabled, false);
+  assert.strictEqual(DEFAULTS.invoiceEmailCc, null);
+  const { data, error } = sanitizeProfileInput({ invoiceEmailEnabled: 'yes', invoiceEmailCc: ' admin@nebo.test ; otra@nebo.test ' });
+  assert.strictEqual(error, undefined);
+  assert.deepStrictEqual(data, { invoiceEmailEnabled: true, invoiceEmailCc: 'admin@nebo.test, otra@nebo.test' });
+});
+
+test('a copy address that is not an email is refused, naming it', () => {
+  const { error } = sanitizeProfileInput({ invoiceEmailCc: 'admin@nebo.test, admin-nebo' });
+  assert.match(error, /admin-nebo/);
+});
+
+test('a blank copy clears it', () => {
+  assert.deepStrictEqual(sanitizeProfileInput({ invoiceEmailCc: '  ' }).data, { invoiceEmailCc: null });
+});

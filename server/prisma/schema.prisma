@@ -915,6 +915,19 @@ model BillingProfile {
   site2Address      String?
   contactEmail      String?
   contactWeb        String?
+  // EMAILING THE INVOICE. Off by default, so an issuer that never opens this
+  // setting behaves exactly as before: the usage report alone, as always.
+  //
+  // On, every invoice this company issues for a settled payment is emailed to
+  // the client in ONE message - the invoice as a PDF attachment and the usage
+  // report in the body - instead of the report on its own. It goes out through
+  // Gmail from the Google account connected on the issuer's account (see
+  // services/gmailService.js), to the client's receipt address.
+  //
+  // `invoiceEmailCc` is a copy of every such email, so the issuer can see in its
+  // own inbox that the message really left. Comma-separated, may be empty.
+  invoiceEmailEnabled Boolean @default(false)
+  invoiceEmailCc      String?
   invoices          Invoice[]
   sequences         InvoiceSequence[]
   createdAt         DateTime  @default(now())
@@ -1002,6 +1015,12 @@ model Invoice {
   // column is printed on the document itself ("Regenerada el ...") rather than
   // only kept for the panel.
   regeneratedAt    DateTime?
+  // The last time this invoice was emailed to the CLIENT, and to which address
+  // (the copy is not recorded here). Null means it never was: issued before the
+  // emailing existed, or the issuer has it switched off, or the send failed.
+  // A test send to another address leaves both untouched.
+  emailedAt        DateTime?
+  emailedTo        String?
   createdAt        DateTime        @default(now())
 
   // Per client, not per issuer: every client of an issuer counts its own

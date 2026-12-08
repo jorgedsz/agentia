@@ -1,0 +1,225 @@
+const test = require('node:test');
+const assert = require('node:assert');
+
+const gmailService = require('../src/services/gmailService');
+const paymentReport = require('../src/services/paymentReport');
+const { sendInvoiceEmail, afterSettlement } = require('../src/services/invoiceEmail');
+
+// ---------------------------------------------------------------------------
+// Emailing an invoice: one message with the PDF and the usage report, from the
+// ISSUER's own Google account, to the client's receipt address with the
+// issuer's copy.
+//
+// Gmail and the usage report are replaced for every test (the module objects
+// are patched, which is how invoiceEmail.js reaches them), so nothing leaves
+// the machine and the report needs no call or message tables.
+// ---------------------------------------------------------------------------
+
+const realSend = gmailService.sendEmail;
+const realBuild = paymentReport.buildPaymentReport;
+const realBrand = paymentReport.brandOf;
+
+let sent;
+function stubGmail(result = { sent: true, senderEmail: 'admin@nebo.test' }) {
+  sent = [];
+  gmailService.sendEmail = async (prisma, forUser, args) => {
+    sent.push({ forUser, ...args });
+    return typeof result === 'function' ? result(args) : result;
+  };
+}
+
+test.beforeEach(() => {
+  stubGmail();
+  paymentReport.buildPaymentReport = async () => ({
+    period: { start: new Date('2026-11-12'), end: new Date('2026-11-25') },
+    totals: {
+      paid: 1600, calls: 0, messages: 0, callsCost: 0, messagesCost: 0, usage: 0,
+      otherCharges: 0, credits: 0, total: 0, taxLabel: 'ITBIS', taxRate: 0, taxAmount: 0, charged: 1600,
+    },
+    days: [],
+    otherCharges: [],
+    detailed: true,
+    timezone: 'America/Bogota',
+  });
+  paymentReport.brandOf = async () => ({ partnerBrandName: 'Nebo AI' });
+});
+
+test.after(() => {
+  gmailService.sendEmail = realSend;
+  paymentReport.buildPaymentReport = realBuild;
+  paymentReport.brandOf = realBrand;
+});
+
+const INVOICE = {
+  id: 16,
+  number: 'FAC-000007',
+  profileId: 1,
+  userId: 16,
+  creditPurchaseId: 82,
+  currency: 'USD',
+  subtotal: 2191.78,
+  taxLabel: 'ITBIS',
+  taxRate: 0,
+  taxAmount: 0,
+  retention: 591.78,
+  retentionLabel: 'RETENCIÓN',
+  total: 1600,
+  amountPaid: 1600,
+  totalInWords: 'MIL SEISCIENTOS DÓLARES CON 00/100',
+  conceptLines: JSON.stringify([{ description: 'Recarga de Saldo', total: 2191.78 }]),
+  issuerSnapshot: JSON.stringify({ issuerName: 'LM CONSULTING GROUP USA LLC' }),
+  clientSnapshot: JSON.stringify({ company: 'JH ELECTROALAMBRES' }),
+  issuedAt: new Date('2026-11-26T12:49:27Z'),
+  paidAt: new Date('2026-11-25T14:00:00Z'),
+  emailedAt: null,
+  emailedTo: null,
+};
+
+const PURCHASE = { id: 82, userId: 16, amount: 1600, credits: 1600, reportSentAt: null, createdAt: new Date('2026-11-25T14:00:00Z') };
+
+function makePrisma({ profile = {}, client = {}, invoice = INVOICE } = {}) {
+  const writes = { invoice: [], purchase: [] };
+  return {
+    _writes: writes,
+    billingProfile: {
+      findUnique: async () => ({ id: 1, ownerId: 14, invoiceEmailEnabled: true, invoiceEmailCc: 'admin@nebo.test', ...profile }),
+    },
+    user: {
+      findUnique: async ({ where }) => (where.id === 16
+        ? { id: 16, role: 'CLIENT', email: 'proyecto@jh.test', receiptEmail: null, agencyId: 14, companyName: null, ...client }
+        : { id: where.id, receiptEmail: null, companyName: 'Nebo AI' }),
+    },
+    creditPurchase: {
+      findUnique: async () => PURCHASE,
+      update: async (args) => { writes.purchase.push(args); return {}; },
+    },
+    invoice: {
+      findUnique: async () => invoice,
+      update: async (args) => { writes.invoice.push(args); return { ...invoice, ...args.data }; },
+    },
+  };
+}
+
+test('the automatic send goes to the receipt address, copies the issuer and attaches the PDF', async () => {
+  const prisma = makePrisma();
+  const result = await sendInvoiceEmail(prisma, INVOICE, { purchase: PURCHASE, auto: true });
+
+  assert.strictEqual(result.sent, true);
+  assert.strictEqual(sent.length, 1);
+  const mail = sent[0];
+  assert.strictEqual(mail.to, 'proyecto@jh.test');
+  assert.deepStrictEqual(mail.cc, ['admin@nebo.test']);
+  // From the ISSUER's own account (the profile's owner), never walked or defaulted.
+  assert.strictEqual(mail.senderUserId, 14);
+  assert.match(mail.subject, /^Factura FAC-000007 · USD 1600\.00/);
+  assert.match(mail.html, /Adjuntamos la factura <strong>FAC-000007<\/strong>/);
+  assert.match(mail.html, /Reporte de consumo pagado/);
+  assert.strictEqual(mail.attachments.length, 1);
+  assert.strictEqual(mail.attachments[0].filename, 'FAC-000007.pdf');
+  assert.strictEqual(mail.attachments[0].contentType, 'application/pdf');
+  assert.strictEqual(mail.attachments[0].content.slice(0, 5).toString(), '%PDF-');
+
+  // Recorded on the invoice, and the report counts as sent: it travelled inside.
+  assert.strictEqual(prisma._writes.invoice.length, 1);
+  assert.strictEqual(prisma._writes.invoice[0].data.emailedTo, 'proyecto@jh.test');
+  assert.ok(prisma._writes.invoice[0].data.emailedAt instanceof Date);
+  assert.strictEqual(prisma._writes.purchase.length, 1);
+  assert.ok(prisma._writes.purchase[0].data.reportSentAt instanceof Date);
+});
+
+test('the client\'s own receipt address wins over its login email', async () => {
+  const prisma = makePrisma({ client: { receiptEmail: 'contabilidad@jh.test' } });
+  await sendInvoiceEmail(prisma, INVOICE, { purchase: PURCHASE, auto: true });
+  assert.strictEqual(sent[0].to, 'contabilidad@jh.test');
+});
+
+test('with emailing switched off, the automatic send does nothing', async () => {
+  const prisma = makePrisma({ profile: { invoiceEmailEnabled: false } });
+  const result = await sendInvoiceEmail(prisma, INVOICE, { purchase: PURCHASE, auto: true });
+  assert.strictEqual(result.sent, false);
+  assert.strictEqual(result.code, 'disabled');
+  assert.strictEqual(sent.length, 0);
+});
+
+test('an invoice already emailed is not sent again automatically', async () => {
+  const done = { ...INVOICE, emailedAt: new Date() };
+  const result = await sendInvoiceEmail(makePrisma({ invoice: done }), done, { purchase: PURCHASE, auto: true });
+  assert.strictEqual(result.code, 'already-sent');
+  assert.strictEqual(sent.length, 0);
+});
+
+test('a test send goes only to the typed address, without copy, and records nothing', async () => {
+  // Works even with automatic emailing off: this is the button.
+  const prisma = makePrisma({ profile: { invoiceEmailEnabled: false } });
+  const result = await sendInvoiceEmail(prisma, INVOICE, { to: 'prueba@nebo.test' });
+  assert.strictEqual(result.sent, true);
+  assert.strictEqual(sent[0].to, 'prueba@nebo.test');
+  assert.deepStrictEqual(sent[0].cc, []);
+  assert.match(sent[0].subject, /^\[PRUEBA\] Factura FAC-000007/);
+  assert.strictEqual(prisma._writes.invoice.length, 0);
+  assert.strictEqual(prisma._writes.purchase.length, 0);
+});
+
+test('a copy address equal to the recipient is not copied twice', async () => {
+  const prisma = makePrisma({ profile: { invoiceEmailCc: 'proyecto@jh.test, otra@nebo.test' } });
+  await sendInvoiceEmail(prisma, INVOICE, { purchase: PURCHASE, auto: true });
+  assert.deepStrictEqual(sent[0].cc, ['otra@nebo.test']);
+});
+
+test('no Google on the issuer\'s account: not sent, code no-sender, nothing recorded', async () => {
+  stubGmail({ sent: false, reason: 'the issuing account has no Google account connected to send from' });
+  const prisma = makePrisma();
+  const result = await sendInvoiceEmail(prisma, INVOICE, { purchase: PURCHASE, auto: true });
+  assert.strictEqual(result.sent, false);
+  assert.strictEqual(result.code, 'no-sender');
+  assert.strictEqual(prisma._writes.invoice.length, 0);
+});
+
+test('an invoice made by hand (no payment) goes with the opening alone', async () => {
+  const manual = { ...INVOICE, creditPurchaseId: null };
+  await sendInvoiceEmail(makePrisma({ invoice: manual }), manual, {});
+  assert.doesNotMatch(sent[0].html, /Reporte de consumo pagado/);
+  assert.match(sent[0].html, /Adjuntamos la factura/);
+});
+
+// ---------------------------------------------------------------------------
+// afterSettlement: the order of things after a payment.
+// ---------------------------------------------------------------------------
+
+function deps({ invoice = INVOICE, email = { sent: true }, issueThrows = false } = {}) {
+  const calls = { issue: 0, email: 0, report: 0 };
+  return {
+    calls,
+    issueInvoiceForPurchase: async () => {
+      calls.issue += 1;
+      if (issueThrows) throw new Error('boom');
+      return invoice;
+    },
+    sendInvoiceEmail: async () => { calls.email += 1; return email; },
+    sendPaymentReport: async () => { calls.report += 1; return { sent: true }; },
+  };
+}
+
+test('invoice emailed: the report does not go out on its own as well', async () => {
+  const d = deps();
+  await afterSettlement({}, PURCHASE, d);
+  assert.deepStrictEqual(d.calls, { issue: 1, email: 1, report: 0 });
+});
+
+test('emailing off or failed: the report goes out on its own, as before', async () => {
+  for (const email of [{ sent: false, code: 'disabled' }, { sent: false, code: 'no-sender' }, { sent: false, code: 'failed' }]) {
+    const d = deps({ email });
+    await afterSettlement({}, PURCHASE, d);
+    assert.deepStrictEqual(d.calls, { issue: 1, email: 1, report: 1 }, email.code);
+  }
+});
+
+test('no invoice for this account (or issuing failed): just the report', async () => {
+  const none = deps({ invoice: null });
+  await afterSettlement({}, PURCHASE, none);
+  assert.deepStrictEqual(none.calls, { issue: 1, email: 0, report: 1 });
+
+  const broken = deps({ issueThrows: true });
+  await afterSettlement({}, PURCHASE, broken);
+  assert.deepStrictEqual(broken.calls, { issue: 1, email: 0, report: 1 });
+});

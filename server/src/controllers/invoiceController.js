@@ -19,6 +19,9 @@ const { getAncestorPartners } = require('../utils/billingMode');
 const { canConfigureBillingProfile } = require('../utils/accountAccess');
 const { findOwnedProfile } = require('../utils/issuerProfile');
 const { logAudit } = require('../utils/auditLog');
+const { present, parseSnapshot } = require('../utils/invoicePresenter');
+const { renderInvoicePdf } = require('../services/invoicePdf');
+const { sendInvoiceEmail, isEmail } = require('../services/invoiceEmail');
 
 // A client's own invoice list is a side panel, not an accounting export: a cap
 // keeps one account with years of auto-recharges from returning thousands of
@@ -36,80 +39,6 @@ const MAX_LIMIT = 200;
 // is ~684,932, comfortably inside that limit. So a slipped keystroke is refused
 // with a sentence instead of a 500 from deep inside the words helper.
 const MAX_MANUAL_AMOUNT = 500000;
-
-/**
- * Parse one of the frozen JSON snapshot columns. A column that cannot be
- * parsed must not take the whole response down with it: the rest of the
- * document (the numbers, the dates, the invoice number) is still readable and
- * still worth showing, so a broken snapshot degrades to the empty shape and is
- * logged instead of thrown.
- */
-function parseSnapshot(raw, fallback, label, invoiceId) {
-  if (raw === null || raw === undefined || raw === '') return fallback;
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed === null || parsed === undefined ? fallback : parsed;
-  } catch (error) {
-    console.error(`[Invoices] Invoice ${invoiceId} has an unreadable ${label}:`, error.message);
-    return fallback;
-  }
-}
-
-/**
- * Everything the document needs, with the three JSON columns parsed into the
- * shapes a renderer reads: `lines` (the DESCRIPCIÓN rows), `issuer` and
- * `client`. Pure and synchronous — it looks nothing up.
- */
-function present(invoice) {
-  return {
-    id: invoice.id,
-    number: invoice.number,
-    currency: invoice.currency,
-    subtotal: invoice.subtotal,
-    taxLabel: invoice.taxLabel,
-    taxRate: invoice.taxRate,
-    taxAmount: invoice.taxAmount,
-    retention: invoice.retention,
-    // What the RETENCIÓN row is called, frozen at issue time like taxLabel.
-    // Null on an invoice issued before the column existed, and on those the
-    // document printed the literal 'RETENCIÓN' — so that is what it keeps
-    // printing, rather than a blank row header or the issuer's current label.
-    retentionLabel: invoice.retentionLabel || 'RETENCIÓN',
-    total: invoice.total,
-    // What was ACTUALLY collected for this document. Below `total` whenever the
-    // issuer shows the tax without charging it to the client - which is the
-    // whole reason the column exists, since the document then asks for more
-    // than the money that came in and has to say so. Null on an invoice issued
-    // before the column existed: that means "unknown", not "nothing paid", and
-    // the renderer must not print a shortfall for it.
-    amountPaid: invoice.amountPaid ?? null,
-    totalInWords: invoice.totalInWords,
-    issuedAt: invoice.issuedAt,
-    dueAt: invoice.dueAt ?? null,
-    // When the client ACTUALLY paid, frozen at issue time off
-    // CreditPurchase.settledAt (falling back to that purchase's createdAt — see
-    // services/invoiceService.js). Null on an invoice issued before the column
-    // existed, and the renderer then omits the line rather than printing an
-    // empty label.
-    paidAt: invoice.paidAt ?? null,
-    // When this document was last REBUILT from current data, keeping its
-    // number. Null on a document that still says what it said at issue time,
-    // which is almost all of them. It is part of what the document PRINTS, not
-    // a panel detail: somebody may be holding the previous copy of this same
-    // number, and this line is how the two are told apart.
-    regeneratedAt: invoice.regeneratedAt ?? null,
-    // The payment this invoice was issued for, when it still exists. Null on an
-    // invoice whose purchase was deleted (SetNull) — the invoice survives it.
-    // Spelled `purchaseId` here and in the payments list, and it is the same id
-    // the /by-purchase/:purchaseId route takes: one name for one thing, so the
-    // client never translates between two spellings. The COLUMN stays
-    // `creditPurchaseId`; only the API shape is normalised.
-    purchaseId: invoice.creditPurchaseId ?? null,
-    lines: parseSnapshot(invoice.conceptLines, [], 'conceptLines', invoice.id),
-    issuer: parseSnapshot(invoice.issuerSnapshot, {}, 'issuerSnapshot', invoice.id),
-    client: parseSnapshot(invoice.clientSnapshot, {}, 'clientSnapshot', invoice.id),
-  };
-}
 
 /**
  * May this requester read what belongs to that account? The account itself, the
@@ -801,6 +730,102 @@ const nextNumber = async (req, res) => {
   }
 };
 
+/**
+ * The invoice as a PDF made on the server - byte for byte what the email
+ * attaches. GET /api/invoices/:id/pdf
+ *
+ * The panel's own «Descargar PDF» still prints the screen in the browser; this
+ * is the copy the CLIENT receives by email, so an issuer can look at exactly
+ * that file before switching emailing on. Same read rule as the invoice itself.
+ */
+const getPdf = async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (!Number.isFinite(id)) return res.status(404).json({ error: 'Factura no encontrada.' });
+
+    const invoice = await req.prisma.invoice.findUnique({ where: { id } });
+    if (!invoice) return res.status(404).json({ error: 'Factura no encontrada.' });
+
+    if (!(await canReadInvoice(req.prisma, req.user, invoice))) {
+      return res.status(403).json({ error: 'No puedes ver esta factura.' });
+    }
+
+    const pdf = await renderInvoicePdf(present(invoice));
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${pdf.filename}"`);
+    res.send(pdf.buffer);
+  } catch (error) {
+    console.error('Error rendering an invoice PDF:', error.message);
+    res.status(500).json({ error: 'No se pudo generar el PDF' });
+  }
+};
+
+// What each failure of an email means to the person who pressed the button.
+const EMAIL_ERRORS = {
+  'no-recipient': 'La cuenta no tiene un correo al que mandar la factura. Ponle uno en «Correo para recibos».',
+  'no-sender': 'La cuenta que emite esta factura no tiene Google conectado. Conéctalo desde esa cuenta en Configuración → Google para poder enviar desde su correo.',
+  failed: 'No se pudo enviar el correo. Inténtalo de nuevo en un momento.',
+};
+
+/**
+ * Email this invoice now. POST /api/invoices/:id/email  { to? }
+ *
+ * Without `to`, it goes where an automatic send goes: the client's receipt
+ * address, with the issuer's copy, and the invoice records it (emailedAt,
+ * emailedTo). With `to`, it is a TEST or a one-off copy: only to that address,
+ * no copy, "[PRUEBA]" in the subject, and nothing is recorded on the invoice -
+ * the client received nothing.
+ *
+ * The ISSUER's rule (canRegenerateInvoice): sending a fiscal document in the
+ * issuer's name, from the issuer's mailbox, is the issuer's act. Works whether
+ * or not the issuer has automatic emailing switched on - this is the button.
+ */
+const sendByEmail = async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    if (!Number.isFinite(id)) return res.status(404).json({ error: 'Factura no encontrada.' });
+
+    const invoice = await req.prisma.invoice.findUnique({ where: { id } });
+    if (!invoice) return res.status(404).json({ error: 'Factura no encontrada.' });
+
+    if (!(await canRegenerateInvoice(req.prisma, req.user, invoice))) {
+      return res.status(403).json({ error: 'Solo quien emite esta factura puede enviarla.' });
+    }
+
+    let to = null;
+    if (req.body?.to !== undefined && req.body?.to !== null && String(req.body.to).trim() !== '') {
+      to = String(req.body.to).trim();
+      if (!isEmail(to)) return res.status(400).json({ error: 'Ese correo no es válido.' });
+    }
+
+    const result = await sendInvoiceEmail(req.prisma, invoice, { to });
+    if (!result.sent) {
+      const status = result.code === 'failed' ? 502 : 409;
+      return res.status(status).json({ error: EMAIL_ERRORS[result.code] || EMAIL_ERRORS.failed, code: result.code });
+    }
+
+    logAudit(req.prisma, {
+      userId: invoice.userId,
+      actorId: req.user.id,
+      actorType: 'user',
+      action: to ? 'invoice.email_test' : 'invoice.email',
+      resourceType: 'invoice',
+      resourceId: String(invoice.id),
+      details: { number: invoice.number, to: result.to, cc: result.cc },
+      req,
+    });
+
+    const fresh = await req.prisma.invoice.findUnique({ where: { id: invoice.id } });
+    res.json({
+      invoice: present(fresh || invoice),
+      sent: { to: result.to, cc: result.cc, from: result.senderEmail, test: !!to, logoMissing: !!result.logoMissing },
+    });
+  } catch (error) {
+    console.error('Error emailing an invoice:', error.message);
+    res.status(500).json({ error: 'No se pudo enviar la factura' });
+  }
+};
+
 module.exports = {
   listMine,
   listHistory,
@@ -811,6 +836,8 @@ module.exports = {
   getOne,
   getByPurchase,
   regenerate,
+  getPdf,
+  sendByEmail,
   present,
   canReadInvoice,
   canReadAccount,
