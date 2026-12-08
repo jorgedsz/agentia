@@ -102,6 +102,8 @@ export default function AccountManagement() {
   // only for billingMode 'own_stripe'.
   const [invoiceForm, setInvoiceForm] = useState(EMPTY_INVOICE_PROFILE)
   const [invoiceProfileExists, setInvoiceProfileExists] = useState(false)
+  // Where this partner's invoice emails leave from (see BillingProfileFields).
+  const [invoiceEmailSender, setInvoiceEmailSender] = useState(undefined)
 
   const openBillingModeModal = async (account) => {
     setModeTarget(account)
@@ -122,6 +124,7 @@ export default function AccountManagement() {
     try {
       const { data } = await billingProfileAPI.get(account.id)
       setInvoiceProfileExists(!!data.exists)
+      setInvoiceEmailSender(data.emailSender ?? null)
       setInvoiceForm(invoiceFormFrom(data.profile))
     } catch {
       // No profile yet (or it could not be read) — the form shows the same
@@ -1915,6 +1918,7 @@ export default function AccountManagement() {
                         Apagado, cada cuenta paga exactamente el monto que pide.
                       </>}
                       notConfiguredNote="Este partner todavía no tiene perfil de facturación: lo que ves son los valores por defecto y se crean al guardar."
+                      emailSender={invoiceEmailSender}
                     />
                   </div>
                   )}

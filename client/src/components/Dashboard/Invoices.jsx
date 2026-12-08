@@ -201,6 +201,9 @@ export default function Invoices() {
   const [issuerOpen, setIssuerOpen] = useState(false)
   const [issuerForm, setIssuerForm] = useState(EMPTY_INVOICE_PROFILE)
   const [issuerExists, setIssuerExists] = useState(false)
+  // The mailbox invoice emails leave from, as the server reports it with the
+  // profile: a string, null when no Google is connected, undefined until loaded.
+  const [emailSender, setEmailSender] = useState(undefined)
   const [issuerLoaded, setIssuerLoaded] = useState(false)
   const [issuerSaving, setIssuerSaving] = useState(false)
   const [issuerMsg, setIssuerMsg] = useState('')
@@ -378,6 +381,7 @@ export default function Invoices() {
       const list = Array.isArray(data.profiles) ? data.profiles : []
       setCompanies(list)
       setIssuerExists(!!data.exists)
+      setEmailSender(data.emailSender ?? null)
       // Keep the company that was on screen if it still exists, else the default.
       const keep = list.find((c) => c.id === companyId) || list.find((c) => c.isDefault) || null
       setCompanyId(keep ? keep.id : null)
@@ -662,6 +666,42 @@ export default function Invoices() {
       return undefined
     } catch (err) {
       throw new Error(err.response?.data?.error || 'No se pudo regenerar la factura')
+    }
+  }
+
+  // Email the OPEN invoice: to the client (to = null) or, as a test, only to
+  // the address typed. Same contract as regenerateOpenInvoice above: resolves to
+  // a note, throws an Error with the server's Spanish message. The returned
+  // invoice replaces the open one, so «Enviada el …» shows at once.
+  const emailOpenInvoice = async (to) => {
+    if (!invoice) return undefined
+    try {
+      const { data: res } = await invoicesAPI.email(invoice.id, to || null)
+      if (res.invoice) setInvoice(res.invoice)
+      const sent = res.sent || {}
+      const copy = sent.cc && sent.cc.length ? `, con copia a ${sent.cc.join(', ')}` : ''
+      const from = sent.from ? ` desde ${sent.from}` : ''
+      const logo = sent.logoMissing ? ' El PDF salió sin el logo: no se pudo descargar la imagen.' : ''
+      return sent.test
+        ? `Prueba enviada a ${sent.to}${from}.${logo}`
+        : `Factura enviada a ${sent.to}${copy}${from}.${logo}`
+    } catch (err) {
+      throw new Error(err.response?.data?.error || 'No se pudo enviar la factura')
+    }
+  }
+
+  // Open the PDF the email attaches, in a new tab, to check it before sending.
+  const viewEmailPdf = async () => {
+    if (!invoice) return
+    const tab = window.open('', '_blank')
+    try {
+      const { data } = await invoicesAPI.pdf(invoice.id)
+      const url = URL.createObjectURL(new Blob([data], { type: 'application/pdf' }))
+      if (tab) tab.location.href = url
+      else window.location.href = url
+    } catch {
+      if (tab) tab.close()
+      throw new Error('No se pudo generar el PDF del correo')
     }
   }
 
@@ -1200,6 +1240,7 @@ export default function Invoices() {
                       Apagado, cada cuenta paga exactamente el monto que pide.
                     </>}
                     notConfiguredNote="Todavía no tienes perfil de facturación: lo que ves son los valores por defecto y se crean al guardar."
+                    emailSender={emailSender}
                   />
 
                   {/* The server's refusals, in the panel that caused them. */}
@@ -1442,6 +1483,8 @@ export default function Invoices() {
           invoice={invoice}
           onClose={() => setInvoice(null)}
           onRegenerate={canRegenerate ? regenerateOpenInvoice : undefined}
+          onSendEmail={canRegenerate ? emailOpenInvoice : undefined}
+          onViewEmailPdf={canRegenerate ? viewEmailPdf : undefined}
         />
       )}
     </div>

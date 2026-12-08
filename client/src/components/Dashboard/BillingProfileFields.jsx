@@ -82,6 +82,8 @@ export const EMPTY_INVOICE_PROFILE = {
   invoicePrefix: 'FAC-',
   invoicePadding: '6',
   dueDays: '0',
+  invoiceEmailEnabled: false,
+  invoiceEmailCc: '',
   ...Object.fromEntries(INVOICE_TEXT_KEYS.map(key => [key, ''])),
 }
 
@@ -97,6 +99,8 @@ export const invoiceFormFrom = (profile = {}) => ({
   invoicePrefix: profile.invoicePrefix ?? 'FAC-',
   invoicePadding: profile.invoicePadding != null ? String(profile.invoicePadding) : '6',
   dueDays: profile.dueDays != null ? String(profile.dueDays) : '0',
+  invoiceEmailEnabled: !!profile.invoiceEmailEnabled,
+  invoiceEmailCc: profile.invoiceEmailCc ?? '',
   ...Object.fromEntries(INVOICE_TEXT_KEYS.map(key => [key, profile[key] ?? ''])),
 })
 
@@ -113,6 +117,8 @@ export const invoicePayloadFrom = (form) => ({
   invoicePrefix: form.invoicePrefix,
   invoicePadding: form.invoicePadding,
   dueDays: form.dueDays,
+  invoiceEmailEnabled: !!form.invoiceEmailEnabled,
+  invoiceEmailCc: form.invoiceEmailCc,
   ...Object.fromEntries(INVOICE_TEXT_KEYS.map(key => [key, form[key]])),
 })
 
@@ -130,8 +136,13 @@ const LABEL = 'block text-xs font-medium uppercase tracking-wide text-gray-500 d
  * @param {node}     chargeHelp    the same, for the switch that actually charges
  *                                 the tax to the client.
  * @param {node}     notConfiguredNote  the "no profile yet" line, same reason.
+ * @param {string}   emailSender   the mailbox invoice emails leave from (the
+ *                                 Google account connected on the issuer's own
+ *                                 account), null when none is connected, or
+ *                                 undefined when the caller does not know -
+ *                                 then nothing is said about it.
  */
-export default function BillingProfileFields({ form, onChange, profileExists, taxHelp, chargeHelp, notConfiguredNote }) {
+export default function BillingProfileFields({ form, onChange, profileExists, taxHelp, chargeHelp, notConfiguredNote, emailSender }) {
   const set = (patch) => onChange(patch)
 
   // The examples below use the rates actually typed into the fields, not a
@@ -322,6 +333,57 @@ export default function BillingProfileFields({ form, onChange, profileExists, ta
             onChange={(e) => set({ dueDays: e.target.value })}
             placeholder="0" className={INPUT} />
         </div>
+      </div>
+
+      {/* EMAILING THE INVOICE. Its own block, after the numbering and before
+          the printed details: it is about what happens to a document once it
+          exists, not about what the document says. */}
+      <div className="space-y-2">
+        <p className="text-xs font-semibold text-gray-700 dark:text-gray-300">Envío por correo</p>
+        <label className="flex gap-2 p-3 rounded-xl border border-gray-200 dark:border-dark-border cursor-pointer hover:bg-gray-50 dark:hover:bg-dark-hover">
+          <input
+            type="checkbox"
+            checked={!!form.invoiceEmailEnabled}
+            onChange={(e) => set({ invoiceEmailEnabled: e.target.checked })}
+            className="mt-0.5 text-primary-600 focus:ring-primary-500"
+          />
+          <div>
+            <span className="text-sm font-medium text-gray-900 dark:text-white">Enviar cada factura por correo al confirmarse el pago</span>
+            <div className="text-xs text-gray-500 dark:text-gray-400">
+              Sale <strong>un solo correo</strong> al correo para recibos del cliente: la factura en PDF adjunta y el
+              reporte de consumo del pago en el cuerpo, en lugar del reporte solo. Apagado, el cliente recibe el
+              reporte de consumo como hasta ahora. Desde cada factura también se puede enviar a mano o mandar una prueba.
+            </div>
+          </div>
+        </label>
+        {form.invoiceEmailEnabled && !form.taxEnabled && (
+          <p className="text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-xl p-3">
+            <strong>No va a salir ningún correo todavía:</strong> mientras «Mostrar el impuesto en las facturas» esté
+            apagado no se emiten facturas automáticas, así que no hay nada que enviar.
+          </p>
+        )}
+        <div>
+          <label className={LABEL}>Copia a</label>
+          <input type="text" value={form.invoiceEmailCc}
+            onChange={(e) => set({ invoiceEmailCc: e.target.value })}
+            placeholder="facturacion@empresa.com" className={INPUT} />
+          <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1">
+            Recibe una copia de cada correo, para confirmar que salió. Varios, separados por comas.
+          </p>
+        </div>
+        {emailSender !== undefined && (
+          emailSender ? (
+            <p className="text-xs text-gray-600 dark:text-gray-400">
+              Se envía desde <strong>{emailSender}</strong>, la cuenta de Google conectada en la cuenta que emite.
+            </p>
+          ) : (
+            <p className="text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-xl p-3">
+              <strong>La cuenta que emite no tiene Google conectado</strong>, así que las facturas no se pueden
+              enviar todavía (el cliente sigue recibiendo el reporte de consumo). Conéctalo entrando a esa cuenta, en
+              Configuración → Google: los correos salen desde esa dirección.
+            </p>
+          )
+        )}
       </div>
 
       {INVOICE_TEXT_GROUPS.map(group => (

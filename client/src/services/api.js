@@ -270,6 +270,12 @@ export const invoicesAPI = {
   // Only the OWNER or the partner that ISSUES may (403 otherwise); the client
   // the invoice is addressed to may download it and never rewrite it.
   regenerate: (id) => api.post(`/invoices/${id}/regenerate`),
+  // Emails the invoice now. Without `to`: to the client's receipt address with
+  // the issuer's copy, recorded on the invoice. With `to`: only to that
+  // address, as a test, recorded nowhere. Returns `{ invoice, sent }`.
+  email: (id, to) => api.post(`/invoices/${id}/email`, to ? { to } : {}),
+  // The PDF exactly as the email attaches it, made on the server.
+  pdf: (id) => api.get(`/invoices/${id}/pdf`, { responseType: 'blob' }),
   // RAISE ONE BY HAND, with no payment behind it: an amount the issuer types
   // for a client he picks. `amount` is always the TOTAL A PAGAR — the same
   // thing the automatic path means by the amount it starts from — so
