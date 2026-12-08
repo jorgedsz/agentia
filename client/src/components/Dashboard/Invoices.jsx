@@ -1161,7 +1161,7 @@ export default function Invoices() {
             <span>
               <span className="block text-sm font-semibold text-gray-900 dark:text-white">Datos de facturación</span>
               <span className="block text-xs text-gray-500 dark:text-gray-400">
-                Tus empresas emisoras: su impuesto, su numeración y los datos que se imprimen en sus facturas.
+                Tus empresas emisoras: si facturan y envían cada pago solas, su impuesto, su numeración y los datos que se imprimen.
               </span>
               {canManage && !viewingOwn && (
                 <span className="block text-xs text-gray-500 dark:text-gray-400 mt-1">
@@ -1229,10 +1229,10 @@ export default function Invoices() {
                     onChange={(patch) => setIssuerForm(f => ({ ...f, ...patch }))}
                     profileExists={issuerExists}
                     taxHelp={<>
-                      Apagado no cambia nada: no se emite ninguna factura. Encendido, cada pago confirmado de
-                      <strong> todas las cuentas que dependen de ti</strong> genera una factura con tu numeración, y esa
-                      factura muestra el impuesto como línea aparte. <strong>Por sí solo no le cobra nada extra a
-                      nadie</strong>: eso es la casilla siguiente. No hay forma de activarlo para unos clientes y no para otros.
+                      Encendido, las facturas de <strong>todas las cuentas que dependen de ti</strong> muestran el
+                      impuesto como línea aparte; apagado, salen sin impuesto. No decide si se generan: eso es la
+                      casilla de arriba. <strong>Por sí solo no le cobra nada extra a nadie</strong>: eso es la casilla
+                      siguiente. No hay forma de activarlo para unos clientes y no para otros.
                     </>}
                     chargeHelp={<>
                       Encendido, el impuesto se suma por encima de cada cargo a <strong>todas las cuentas que dependen
@@ -1283,7 +1283,7 @@ export default function Invoices() {
         <div className="bg-white dark:bg-dark-card rounded-xl border border-gray-200 dark:border-dark-border p-8 text-center">
           <p className="text-sm text-gray-700 dark:text-gray-300">{subjectPhrase} no emite facturas.</p>
           <p className="text-sm text-gray-500 dark:text-gray-400 mt-2">
-            {!canManage || !viewingOwn ? 'Sus pagos' : 'Tus pagos'} no se facturan con impuesto, así que no hay
+            {!canManage || !viewingOwn ? 'Sus pagos' : 'Tus pagos'} no se facturan automáticamente, así que no hay
             documentos que mostrar aquí.
             {viewingOwn && ' Tu consumo y tus períodos siguen estando en «Períodos y reportes».'}
           </p>
@@ -1294,8 +1294,8 @@ export default function Invoices() {
               somebody else's account is on screen. */}
           {canConfigureIssuer && (
             <p className="text-sm text-gray-500 dark:text-gray-400 mt-2">
-              Si eres tú quien {viewingOwn ? 'factura a tus clientes' : `factura a ${subjectName}`}, enciende el
-              impuesto en <strong>«Datos de facturación»</strong> arriba.
+              Si eres tú quien {viewingOwn ? 'factura a tus clientes' : `factura a ${subjectName}`}, enciende
+              <strong> «Generar factura automática con cada pago»</strong> en <strong>«Datos de facturación»</strong> arriba.
             </p>
           )}
         </div>

@@ -493,6 +493,12 @@ test('the counter still may not move backwards once a company has issued', async
 // Emailing the invoice
 // ---------------------------------------------------------------------------
 
+test('the automatic-invoice switch is writable and off by default', () => {
+  assert.strictEqual(DEFAULTS.autoInvoiceEnabled, false);
+  assert.deepStrictEqual(sanitizeProfileInput({ autoInvoiceEnabled: 1 }).data, { autoInvoiceEnabled: true });
+  assert.deepStrictEqual(sanitizeProfileInput({ autoInvoiceEnabled: false }).data, { autoInvoiceEnabled: false });
+});
+
 test('the emailing switch and its copy are writable, and off/empty by default', () => {
   assert.strictEqual(DEFAULTS.invoiceEmailEnabled, false);
   assert.strictEqual(DEFAULTS.invoiceEmailCc, null);

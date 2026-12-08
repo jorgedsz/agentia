@@ -221,19 +221,24 @@ const listMine = async (req, res) => {
       }
     }
 
-    // The same gate issueInvoiceForPurchase applies: a profile AND its tax
-    // switched on. An account that bills without tax has no invoices and never
-    // will, so its screen gets an empty list and stays exactly as it is today
-    // rather than growing a payments table it has no use for. resolveTaxConfig
-    // never throws - it reads as "no tax" on any failure.
+    // The same gate issueInvoiceForPurchase applies: a profile AND its
+    // automatic invoices switched on (autoInvoiceEnabled - no longer the tax,
+    // see BillingProfile in schema.prisma). An account whose issuer does not
+    // invoice gets an empty list and stays exactly as it is today rather than
+    // growing a payments table it has no use for. resolveTaxConfig never
+    // throws - it reads as "no profile" on any failure.
+    //
+    // The response key keeps its historical name, `billsWithTax`, because the
+    // panel and the sidebar read it; it now means "this account's payments are
+    // invoiced", with or without a tax row.
     //
     // RESOLVED FOR THE ACCOUNT BEING VIEWED, never for whoever is looking. The
     // flag answers "does THIS account bill with tax", and the manager asking is
     // typically one whose own account does not - LM's own payments carry no tax
     // - so reading it off the caller would tell a partner that its client's
     // payments cannot be invoiced while issuance happily invoices them.
-    const { profile, taxEnabled } = await resolveTaxConfig(req.prisma, subjectId);
-    if (!profile || !taxEnabled) return res.json({ accountId: subjectId, billsWithTax: false, payments: [] });
+    const { profile } = await resolveTaxConfig(req.prisma, subjectId);
+    if (!profile || !profile.autoInvoiceEnabled) return res.json({ accountId: subjectId, billsWithTax: false, payments: [] });
 
     const purchases = await req.prisma.creditPurchase.findMany({
       where: { userId: subjectId, status: 'completed' },

@@ -1,10 +1,14 @@
 // Issuing an invoice for a settled payment.
 //
-// This only fires for a partner whose BillingProfile exists AND has its tax
-// switched on (see issueInvoiceForPurchase below) - a partner with a profile
-// but taxEnabled: false keeps behaving exactly as it did before this feature
-// existed: no tax, no invoice. That's deliberate: it's what lets this whole
+// This only fires for a partner whose BillingProfile exists AND has automatic
+// invoices switched on (BillingProfile.autoInvoiceEnabled, see
+// issueInvoiceForPurchase below) - a partner with a profile but that switch off
+// issues nothing on its own. That's deliberate: it's what lets this whole
 // feature ship dark, one partner at a time, by flipping a single flag.
+//
+// Until 2026-12 that flag was `taxEnabled` itself. It is not any more:
+// `taxEnabled` now decides only whether the invoice SHOWS the tax, so an
+// issuer can invoice every payment with no tax row at all.
 //
 // THE TAX ON THE DOCUMENT IS COMPUTED HERE, FROM THE PROFILE - never read off
 // the purchase. CreditPurchase.taxAmount is what the CARD paid in tax, and that
@@ -35,8 +39,8 @@
 // not. The owner first described it as a multiplication, was shown the
 // discrepancy against his own paper, and chose the division.
 //
-// That document has no tax row at all (taxRate left at 0 with taxEnabled on,
-// which is what still lets invoices be issued). With BOTH rates set the
+// That document has no tax row at all (taxEnabled off, or on at rate 0; with
+// autoInvoiceEnabled the invoice is issued either way). With BOTH rates set the
 // grossed-up net is also what the tax is taken on, and the total is
 // subtotal + taxAmount - retention = received + taxAmount - see buildInvoiceData.
 
@@ -403,16 +407,17 @@ function buildInvoiceData({
 /**
  * Issue (or return the already-issued) invoice for a settled CreditPurchase.
  * Returns null when this payment isn't one that gets invoiced at all: no
- * governing BillingProfile, or one that exists with its tax still off.
+ * governing BillingProfile, or one with automatic invoices switched off.
  */
 async function issueInvoiceForPurchase(prisma, purchase) {
   const existing = await prisma.invoice.findUnique({ where: { creditPurchaseId: purchase.id } });
   if (existing) return existing;
 
-  // Both a profile AND taxEnabled must be true. A profile alone (tax not yet
-  // switched on) must not start producing invoices - see file header.
-  const { profile, taxEnabled } = await resolveTaxConfig(prisma, purchase.userId);
-  if (!profile || !taxEnabled) return null;
+  // A profile AND its automatic invoices switched on. A profile alone must not
+  // start producing invoices - see file header. Whether the invoice carries
+  // the tax is buildInvoiceData's business (taxEnabled), not this gate's.
+  const { profile } = await resolveTaxConfig(prisma, purchase.userId);
+  if (!profile || !profile.autoInvoiceEnabled) return null;
 
   // The client always exists at issue time - this runs right after its own
   // payment settled. No defensive null handling here; Invoice.userId is

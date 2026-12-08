@@ -344,7 +344,7 @@ function listPrisma(purchases = []) {
     user: { findUnique: async ({ where }) => BILLING_TREE[where.id] || null },
     billingProfile: {
       findFirst: async ({ where }) => (where.ownerId === 10 && (where.id === undefined || where.id === 1)
-        ? { id: 1, ownerId: 10, taxEnabled: true, taxRate: 27, taxLabel: 'ITBIS' }
+        ? { id: 1, ownerId: 10, autoInvoiceEnabled: true, taxEnabled: true, taxRate: 27, taxLabel: 'ITBIS' }
         : null),
     },
     creditPurchase: {
@@ -517,8 +517,8 @@ const { regenerate, canRegenerateInvoice } = require('../src/controllers/invoice
 // Profile 7 belongs to whitelabel 1, profile 8 to agency 2 — so one tree gives
 // both "the issuer is above the reader" and "the reader is above the issuer".
 const REG_PROFILES = {
-  7: { id: 7, ownerId: 1, taxEnabled: true, taxRate: 27, taxLabel: 'ITBIS', dueDays: 0, issuerName: 'LM Consulting Group SRL', issuerRnc: '1-01-00000-1' },
-  8: { id: 8, ownerId: 2, taxEnabled: true, taxRate: 18, taxLabel: 'ITBIS', dueDays: 15, issuerName: 'Agencia SRL', issuerRnc: '1-03-00000-3' },
+  7: { id: 7, ownerId: 1, autoInvoiceEnabled: true, taxEnabled: true, taxRate: 27, taxLabel: 'ITBIS', dueDays: 0, issuerName: 'LM Consulting Group SRL', issuerRnc: '1-01-00000-1' },
+  8: { id: 8, ownerId: 2, autoInvoiceEnabled: true, taxEnabled: true, taxRate: 18, taxLabel: 'ITBIS', dueDays: 15, issuerName: 'Agencia SRL', issuerRnc: '1-03-00000-3' },
 };
 
 const REG_INVOICE = {
@@ -806,7 +806,7 @@ const MANUAL_TREE = {
 const MANUAL_PROFILE = {
   id: 1,
   ownerId: 10,
-  taxEnabled: true,
+  autoInvoiceEnabled: true, taxEnabled: true,
   taxRate: 0,
   taxLabel: 'ITBIS',
   retentionRate: 27,

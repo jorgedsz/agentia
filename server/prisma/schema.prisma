@@ -927,6 +927,14 @@ model BillingProfile {
   // `invoiceEmailCc` is a copy of every such email, so the issuer can see in its
   // own inbox that the message really left. Comma-separated, may be empty.
   invoiceEmailEnabled Boolean @default(false)
+  // WHETHER A SETTLED PAYMENT PRODUCES AN INVOICE AT ALL. Its own switch since
+  // 2026-12: it used to be `taxEnabled`, which made "show the tax" and "issue
+  // invoices" one decision - so an issuer with no tax to show (rate 0, only a
+  // retención) had to leave the tax switched on just to get documents, and
+  // switching the tax off silently stopped every invoice. Now this decides IF
+  // an invoice is issued and `taxEnabled` decides only whether it carries the
+  // tax. Off by default: `prisma db push` adds it as false on every profile.
+  autoInvoiceEnabled  Boolean @default(false)
   invoiceEmailCc      String?
   invoices          Invoice[]
   sequences         InvoiceSequence[]

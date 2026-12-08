@@ -51,6 +51,7 @@ const DEFAULTS = {
   contactEmail: null,
   contactWeb: null,
   invoiceEmailEnabled: false,
+  autoInvoiceEnabled: false,
   invoiceEmailCc: null,
 };
 
@@ -69,7 +70,9 @@ const TEXT_FIELDS = [
 // The two tax switches. Separate on purpose: `taxEnabled` makes this partner's
 // INVOICES show the tax, `chargeTaxToClient` also charges it on top of every
 // payment. See BillingProfile in schema.prisma and utils/taxes.js.
-const BOOL_FIELDS = ['taxEnabled', 'chargeTaxToClient', 'invoiceEmailEnabled'];
+// `autoInvoiceEnabled` decides whether payments are invoiced at all, and
+// `invoiceEmailEnabled` whether those invoices are emailed.
+const BOOL_FIELDS = ['taxEnabled', 'chargeTaxToClient', 'autoInvoiceEnabled', 'invoiceEmailEnabled'];
 const RATE_FIELDS = ['taxRate', 'retentionRate'];
 const INT_FIELDS = ['invoiceNextNumber', 'invoicePadding', 'dueDays'];
 
@@ -280,6 +283,11 @@ function audit(req, ownerId, action, profile, fields) {
     details: {
       fields,
       label: profile.label,
+      // The two switches that decide what happens after a payment: whether an
+      // invoice is issued, and whether it is emailed. Logged so "why did the
+      // invoices stop" has an answer in the audit log.
+      autoInvoiceEnabled: profile.autoInvoiceEnabled,
+      invoiceEmailEnabled: profile.invoiceEmailEnabled,
       taxEnabled: profile.taxEnabled,
       // Logged next to taxEnabled because this is the one that moves money:
       // turning it on makes every client of this company pay the tax on top of

@@ -1907,9 +1907,9 @@ export default function AccountManagement() {
                       onChange={(patch) => setInvoiceForm(f => ({ ...f, ...patch }))}
                       profileExists={invoiceProfileExists}
                       taxHelp={<>
-                        Mientras esté apagado no cambia nada: no se emite ninguna factura. Encendido, cada pago confirmado
-                        de <strong>todas las cuentas que dependen de este partner</strong> genera una factura con su
-                        numeración, y esa factura muestra el impuesto como línea aparte.
+                        Encendido, las facturas de <strong>todas las cuentas que dependen de este partner</strong>
+                        muestran el impuesto como línea aparte; apagado, salen sin impuesto. No decide si se generan:
+                        eso es la casilla de arriba.
                         {' '}<strong>Por sí solo no le cobra nada extra a nadie</strong>: eso es la casilla siguiente.
                       </>}
                       chargeHelp={<>
