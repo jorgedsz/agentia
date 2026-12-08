@@ -204,6 +204,10 @@ export default function Invoices() {
   // The mailbox invoice emails leave from, as the server reports it with the
   // profile: a string, null when no Google is connected, undefined until loaded.
   const [emailSender, setEmailSender] = useState(undefined)
+  const [emailSenders, setEmailSenders] = useState([])
+  // The address typed for the SELECTED client's invoices, as the input holds it.
+  const [clientEmail, setClientEmail] = useState('')
+  const [clientEmailSaving, setClientEmailSaving] = useState(false)
   const [issuerLoaded, setIssuerLoaded] = useState(false)
   const [issuerSaving, setIssuerSaving] = useState(false)
   const [issuerMsg, setIssuerMsg] = useState('')
@@ -324,12 +328,32 @@ export default function Invoices() {
     try {
       const { data: res } = await invoicesAPI.history(id)
       if (historySeq.current !== seq) return
-      setHistory({ subject: String(id), invoices: Array.isArray(res.invoices) ? res.invoices : [], company: res.company || null })
+      setHistory({ subject: String(id), invoices: Array.isArray(res.invoices) ? res.invoices : [], company: res.company || null, invoiceEmail: res.invoiceEmail || null })
+      setClientEmail(res.invoiceEmail?.address || '')
       setHistoryError('')
     } catch (err) {
       if (historySeq.current !== seq) return
       setHistory({ subject: String(id), invoices: [], company: null })
       setHistoryError(err.response?.data?.error || 'No se pudo cargar el historial de facturas')
+    }
+  }
+
+  // Where this client's invoices are emailed. Blank goes back to its receipt
+  // address, which the field shows as its placeholder.
+  const saveClientEmail = async () => {
+    setClientEmailSaving(true)
+    setError('')
+    try {
+      const { data: res } = await invoicesAPI.setInvoiceEmail(Number(accountId), clientEmail.trim())
+      setHistory((h) => ({ ...h, invoiceEmail: res.invoiceEmail }))
+      setClientEmail(res.invoiceEmail?.address || '')
+      setNotice(res.invoiceEmail?.address
+        ? `Las facturas de esta cuenta se enviarán a ${res.invoiceEmail.address}.`
+        : `Sin correo propio: sus facturas irán a ${res.invoiceEmail?.fallback || 'su correo para recibos'}.`)
+    } catch (err) {
+      setError(err.response?.data?.error || 'No se pudo guardar el correo de facturas')
+    } finally {
+      setClientEmailSaving(false)
     }
   }
 
@@ -382,6 +406,7 @@ export default function Invoices() {
       setCompanies(list)
       setIssuerExists(!!data.exists)
       setEmailSender(data.emailSender ?? null)
+      setEmailSenders(Array.isArray(data.emailSenders) ? data.emailSenders : [])
       // Keep the company that was on screen if it still exists, else the default.
       const keep = list.find((c) => c.id === companyId) || list.find((c) => c.isDefault) || null
       setCompanyId(keep ? keep.id : null)
@@ -855,6 +880,34 @@ export default function Invoices() {
                 </div>
               )}
 
+              {canConfigureIssuer && history.company?.effectiveProfileId != null && history.invoiceEmail && (
+                <div className="max-w-md">
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Correo para las facturas de {subjectName}</label>
+                  <div className="flex gap-2">
+                    <input
+                      type="email"
+                      value={clientEmail}
+                      onChange={(e) => setClientEmail(e.target.value)}
+                      placeholder={history.invoiceEmail.fallback || 'contabilidad@cliente.com'}
+                      className="flex-1 px-3 py-2 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-lg text-gray-900 dark:text-white text-sm"
+                    />
+                    <button
+                      onClick={saveClientEmail}
+                      disabled={clientEmailSaving || clientEmail.trim() === (history.invoiceEmail.address || '')}
+                      className="px-3 py-2 text-sm bg-primary-600 text-white rounded-lg hover:bg-primary-700 disabled:opacity-50"
+                    >
+                      {clientEmailSaving ? 'Guardando…' : 'Guardar'}
+                    </button>
+                  </div>
+                  <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    A donde se le envían sus facturas por correo.
+                    {history.invoiceEmail.address
+                      ? ' Déjalo vacío para volver a su correo para recibos.'
+                      : <> Vacío: van a su correo para recibos{history.invoiceEmail.fallback ? <>, <strong>{history.invoiceEmail.fallback}</strong></> : null}.</>}
+                  </p>
+                </div>
+              )}
+
               <div>
                 <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Historial de facturas</h2>
                 {historyError && <p className="mt-2 text-sm text-red-600 dark:text-red-400">{historyError}</p>}
@@ -1241,6 +1294,7 @@ export default function Invoices() {
                     </>}
                     notConfiguredNote="Todavía no tienes perfil de facturación: lo que ves son los valores por defecto y se crean al guardar."
                     emailSender={emailSender}
+                    emailSenders={emailSenders}
                   />
 
                   {/* The server's refusals, in the panel that caused them. */}

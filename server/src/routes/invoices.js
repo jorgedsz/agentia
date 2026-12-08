@@ -22,6 +22,8 @@ router.post('/manual', controller.createManual);
 // it. Declared before '/:id' for the same reason as 'by-purchase'.
 router.get('/history', controller.listHistory);
 router.put('/accounts/:userId/company', controller.setAccountCompany);
+// Where this client's invoices are emailed. Same rule as its company.
+router.put('/accounts/:userId/invoice-email', controller.setAccountInvoiceEmail);
 
 // Where one client's own numbering stands, for that form to prefill. Literal
 // first segment, declared before '/:id' for the same reason.

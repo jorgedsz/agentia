@@ -11,7 +11,7 @@
 
 const { logAudit } = require('../utils/auditLog');
 const { isEmail } = require('../utils/emailAddress');
-const { senderOf } = require('../services/gmailService');
+const { senderOf, connectedAddresses } = require('../services/gmailService');
 const { canConfigureBillingProfile } = require('../utils/accountAccess');
 const { listIssuerProfiles, findOwnedProfile } = require('../utils/issuerProfile');
 
@@ -53,6 +53,7 @@ const DEFAULTS = {
   invoiceEmailEnabled: false,
   autoInvoiceEnabled: false,
   invoiceEmailCc: null,
+  invoiceEmailFrom: null,
 };
 
 // The editable fields, by kind. This allow-list IS the write surface: `req.body`
@@ -198,6 +199,16 @@ function sanitizeProfileInput(body = {}) {
     }
   }
 
+  // The mailbox the invoices leave from. One address, checked like the copy;
+  // whether it is actually connected is told by GET (emailSenders), not
+  // refused here - the issuer may type it before connecting it. Blank = the
+  // Google account connected on the issuer's account.
+  if (body.invoiceEmailFrom !== undefined) {
+    const raw = String(body.invoiceEmailFrom ?? '').trim();
+    if (raw && !isEmail(raw)) return { error: `«${raw}» no es un correo válido para enviar las facturas.` };
+    data.invoiceEmailFrom = raw || null;
+  }
+
   // The company's name in the panel. Free text, short, never printed on a
   // document. Blank is refused rather than defaulted: two companies both called
   // "Principal" in one selector is how somebody invoices from the wrong one.
@@ -322,8 +333,12 @@ const get = async (req, res) => {
     // when there is none - the panel says so next to the switch, before anyone
     // turns it on. Never fatal: the profile is still worth showing without it.
     const sender = await senderOf(req.prisma, ownerId).catch(() => null);
+    const senders = await connectedAddresses(req.prisma, ownerId).catch(() => []);
     res.json({
       emailSender: sender?.senderEmail || null,
+      // Every Google address connected on the issuer's account: what
+      // «Enviar desde» may be set to.
+      emailSenders: senders,
       // So the panel can tell "not configured yet" (defaults shown) from a
       // saved profile that happens to match them.
       exists: !!def,

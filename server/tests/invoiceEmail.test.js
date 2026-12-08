@@ -133,6 +133,28 @@ test('the client\'s own receipt address wins over its login email', async () => 
   assert.strictEqual(sent[0].to, 'contabilidad@jh.test');
 });
 
+test('the address typed for the client wins over its receipt address', async () => {
+  const prisma = makePrisma({ client: { receiptEmail: 'contabilidad@jh.test', invoiceEmail: 'facturas@jh.test' } });
+  await sendInvoiceEmail(prisma, INVOICE, { purchase: PURCHASE, auto: true });
+  assert.strictEqual(sent[0].to, 'facturas@jh.test');
+  assert.strictEqual(prisma._writes.invoice[0].data.emailedTo, 'facturas@jh.test');
+});
+
+test('«Enviar desde» is handed to Gmail as the one address to send from', async () => {
+  await sendInvoiceEmail(makePrisma({ profile: { invoiceEmailFrom: 'admin@nebo.test' } }), INVOICE, { purchase: PURCHASE, auto: true });
+  assert.strictEqual(sent[0].senderUserId, 14);
+  assert.strictEqual(sent[0].senderEmail, 'admin@nebo.test');
+
+  await sendInvoiceEmail(makePrisma(), INVOICE, { purchase: PURCHASE, auto: true });
+  assert.strictEqual(sent[1].senderEmail, null);
+});
+
+test('a typed sender that is not connected: not sent, code no-sender', async () => {
+  stubGmail({ sent: false, reason: 'otra@nebo.test is not a Google account connected on the issuing account (no Google account connected to send from)' });
+  const result = await sendInvoiceEmail(makePrisma({ profile: { invoiceEmailFrom: 'otra@nebo.test' } }), INVOICE, { purchase: PURCHASE, auto: true });
+  assert.strictEqual(result.code, 'no-sender');
+});
+
 test('with emailing switched off, the automatic send does nothing', async () => {
   const prisma = makePrisma({ profile: { invoiceEmailEnabled: false } });
   const result = await sendInvoiceEmail(prisma, INVOICE, { purchase: PURCHASE, auto: true });

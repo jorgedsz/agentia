@@ -316,6 +316,8 @@ export const invoicesAPI = {
   }),
   // Which of the issuer's companies issues this client's FUTURE invoices; null = the default.
   setCompany: (userId, profileId) => api.put(`/invoices/accounts/${userId}/company`, { profileId }),
+  // Where this client's invoices are emailed; '' clears it (back to its receipt address).
+  setInvoiceEmail: (userId, email) => api.put(`/invoices/accounts/${userId}/invoice-email`, { email }),
 }
 
 // A partner's invoicing profile: its tax, its invoice numbering, and everything

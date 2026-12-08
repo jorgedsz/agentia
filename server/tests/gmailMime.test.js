@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { buildMime } = require('../src/services/gmailService');
+const { buildMime, senderOf, connectedAddresses } = require('../src/services/gmailService');
 
 // ---------------------------------------------------------------------------
 // The message Gmail is handed. Without attachments it must stay the plain HTML
@@ -52,4 +52,40 @@ test('an attachment makes it multipart/mixed with the file intact', () => {
   // MIME line length: no base64 line over 76 characters.
   assert.ok(b64.split('\r\n').every((line) => line.length <= 76));
   assert.ok(Buffer.from(b64.replace(/\r\n/g, ''), 'base64').equals(pdf));
+});
+
+// ---------------------------------------------------------------------------
+// Which connected Google account sends.
+// ---------------------------------------------------------------------------
+
+function prismaWith(rows) {
+  return {
+    calendarIntegration: {
+      findMany: async ({ where }) => rows.filter((r) => r.userId === where.userId),
+      findFirst: async ({ where }) => rows.find((r) => r.userId === where.userId) || null,
+    },
+  };
+}
+const ROWS = [
+  { id: 2, userId: 14, externalAccountId: 'Admin@Nebo.test', accountLabel: null },
+  { id: 1, userId: 14, externalAccountId: null, accountLabel: 'otra@nebo.test' },
+  { id: 3, userId: 1, externalAccountId: 'owner@x.test', accountLabel: null },
+];
+
+test('senderOf with an address picks that connection, case aside', async () => {
+  const s = await senderOf(prismaWith(ROWS), 14, 'admin@nebo.test');
+  assert.strictEqual(s.integration.id, 2);
+  assert.strictEqual(s.senderEmail, 'Admin@Nebo.test');
+  assert.strictEqual((await senderOf(prismaWith(ROWS), 14, 'otra@nebo.test')).integration.id, 1);
+});
+
+test('senderOf with an address that is not connected there gives nothing, never another mailbox', async () => {
+  assert.strictEqual(await senderOf(prismaWith(ROWS), 14, 'owner@x.test'), null);
+  assert.strictEqual(await senderOf(prismaWith([]), 14, 'admin@nebo.test'), null);
+});
+
+test('senderOf without an address takes the account\'s connection; connectedAddresses lists them', async () => {
+  assert.strictEqual((await senderOf(prismaWith(ROWS), 14)).integration.id, 2);
+  assert.strictEqual(await senderOf(prismaWith(ROWS), 99), null);
+  assert.deepStrictEqual(await connectedAddresses(prismaWith(ROWS), 14), ['Admin@Nebo.test', 'otra@nebo.test']);
 });

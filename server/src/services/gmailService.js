@@ -45,11 +45,38 @@ async function resolveSender(prisma, user) {
   return null;
 }
 
-/** One account's own Google connection as a sender, or null. */
-async function senderOf(prisma, userId) {
+const addressOf = (integration) => integration.externalAccountId || integration.accountLabel || null;
+
+/**
+ * One account's own Google connection as a sender, or null.
+ *
+ * With `wanted`, only the connection for THAT address (an account may have
+ * several Google accounts connected): null when it is not among them, rather
+ * than quietly sending from a different mailbox than the one asked for.
+ */
+async function senderOf(prisma, userId, wanted = null) {
+  if (wanted) {
+    const target = String(wanted).trim().toLowerCase();
+    const all = await prisma.calendarIntegration.findMany({
+      where: { userId, provider: 'google', isConnected: true, accessToken: { not: null } },
+      orderBy: { updatedAt: 'desc' },
+    });
+    const integration = all.find((i) => String(addressOf(i) || '').toLowerCase() === target);
+    return integration ? { integration, senderEmail: addressOf(integration) } : null;
+  }
   const integration = await connectionFor(prisma, userId);
   if (!integration) return null;
-  return { integration, senderEmail: integration.externalAccountId || integration.accountLabel || null };
+  return { integration, senderEmail: addressOf(integration) };
+}
+
+/** Every Google address connected on one account, newest first. */
+async function connectedAddresses(prisma, userId) {
+  const all = await prisma.calendarIntegration.findMany({
+    where: { userId, provider: 'google', isConnected: true, accessToken: { not: null } },
+    orderBy: { updatedAt: 'desc' },
+    select: { externalAccountId: true, accountLabel: true },
+  });
+  return [...new Set(all.map(addressOf).filter(Boolean))];
 }
 
 // Anything beyond ASCII in a header (an accent in a company name) has to be
@@ -124,7 +151,7 @@ function encodeMessage(fields) {
  * { sent, senderEmail } or { sent: false, reason } — never throws, since no
  * email must ever break a payment that already went through.
  */
-async function sendEmail(prisma, forUser, { to, cc, subject, html, replyTo, attachments = [], senderUserId = null }) {
+async function sendEmail(prisma, forUser, { to, cc, subject, html, replyTo, attachments = [], senderUserId = null, senderEmail = null }) {
   try {
     if (!to) return { sent: false, reason: 'no recipient' };
 
@@ -133,14 +160,18 @@ async function sendEmail(prisma, forUser, { to, cc, subject, html, replyTo, atta
     // from the mailbox of the company that issued it, and a fiscal document
     // quietly sent from somebody else's personal address is worse than one
     // that was not sent (the caller then says so).
+    // `senderEmail` narrows it further to one of that account's connected
+    // addresses - the one the issuer typed.
     const sender = senderUserId
-      ? await senderOf(prisma, senderUserId)
+      ? await senderOf(prisma, senderUserId, senderEmail)
       : await resolveSender(prisma, forUser);
     if (!sender) {
       return {
         sent: false,
         reason: senderUserId
-          ? 'the issuing account has no Google account connected to send from'
+          ? (senderEmail
+            ? `${senderEmail} is not a Google account connected on the issuing account (no Google account connected to send from)`
+            : 'the issuing account has no Google account connected to send from')
           : 'no Google account connected to send from',
       };
     }
@@ -186,4 +217,4 @@ async function sendEmail(prisma, forUser, { to, cc, subject, html, replyTo, atta
   }
 }
 
-module.exports = { sendEmail, resolveSender, senderOf, buildMime };
+module.exports = { sendEmail, resolveSender, senderOf, connectedAddresses, buildMime };

@@ -79,7 +79,11 @@ async function sendInvoiceEmail(prisma, invoiceRow, { purchase = null, to = null
       : null;
 
     const test = !!to;
-    const recipient = test ? String(to).trim() : (client ? await resolveReceiptEmail(prisma, client) : null);
+    // The address the issuer typed for this client's invoices, else the same
+    // receipt address the usage report goes to.
+    const recipient = test
+      ? String(to).trim()
+      : (client ? (client.invoiceEmail || await resolveReceiptEmail(prisma, client)) : null);
     if (!recipient || !isEmail(recipient)) {
       return { sent: false, code: 'no-recipient', reason: 'the client has no email address to send the invoice to' };
     }
@@ -120,6 +124,7 @@ async function sendInvoiceEmail(prisma, invoiceRow, { purchase = null, to = null
       html,
       attachments: [{ filename: pdf.filename, contentType: 'application/pdf', content: pdf.buffer }],
       senderUserId: profile.ownerId,
+      senderEmail: profile.invoiceEmailFrom || null,
     });
 
     if (!result.sent) {

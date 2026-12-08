@@ -46,6 +46,7 @@ model User {
   portalToken                 String?               @unique // Shareable read-only portal token
   paymentToken                String?               @unique // Token for the public payment page (/pay/:token). Separate from portalToken on purpose: the payment page can be embedded in someone else's site and must not expose call or message history.
   receiptEmail                String? // Where Stripe sends the receipt for this account's payments. Set on a partner, it is the default for every account under it; empty falls back to the account's own email.
+  invoiceEmail                String? // Where this account's INVOICES are emailed (services/invoiceEmail.js), set by its issuer from the Facturas screen. Empty falls back to the receipt address above, through the same chain.
   // ── LEGACY, unused (Whop removed 2026-11; kept for history, no migration) ──
   whopCustomerId              String? // LEGACY: Whop customer/user ID
   whopMemberId                String? // LEGACY: Whop member id (mber_xxx)
@@ -936,6 +937,12 @@ model BillingProfile {
   // tax. Off by default: `prisma db push` adds it as false on every profile.
   autoInvoiceEnabled  Boolean @default(false)
   invoiceEmailCc      String?
+  // The mailbox the invoices leave FROM, typed by the issuer. Gmail only sends
+  // as an account it is connected to, so this must be one of the Google
+  // accounts connected on the issuer's own account; empty means "the one
+  // connected there" (the most recent, when there are several). A typed
+  // address that is not connected is not sent from - the panel says so.
+  invoiceEmailFrom    String?
   invoices          Invoice[]
   sequences         InvoiceSequence[]
   createdAt         DateTime  @default(now())

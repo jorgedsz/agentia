@@ -22,6 +22,7 @@ const { logAudit } = require('../utils/auditLog');
 const { present, parseSnapshot } = require('../utils/invoicePresenter');
 const { renderInvoicePdf } = require('../services/invoicePdf');
 const { sendInvoiceEmail, isEmail } = require('../services/invoiceEmail');
+const { resolveReceiptEmail } = require('../services/creditCheckout');
 
 // A client's own invoice list is a side panel, not an accounting export: a cap
 // keeps one account with years of auto-recharges from returning thousands of
@@ -644,6 +645,12 @@ const listHistory = async (req, res) => {
         effectiveProfileId: effective ? effective.id : null,
         ownerId: effective ? effective.ownerId : null,
       },
+      // Where this account's invoices are emailed: the address typed for it
+      // (null when none), and where they go meanwhile - its receipt address.
+      invoiceEmail: {
+        address: account?.invoiceEmail || null,
+        fallback: account ? await resolveReceiptEmail(req.prisma, account).catch(() => null) : null,
+      },
     });
   } catch (error) {
     console.error('Error listing the invoice history:', error.message);
@@ -694,6 +701,50 @@ const setAccountCompany = async (req, res) => {
   } catch (error) {
     console.error('Error assigning the issuing company:', error.message);
     res.status(500).json({ error: 'No se pudo cambiar la empresa emisora' });
+  }
+};
+
+/**
+ * Set the address this client's invoices are emailed to.
+ * PUT /api/invoices/accounts/:userId/invoice-email  { email }
+ *
+ * Blank clears it, and the invoices go to the client's receipt address again.
+ * The same rule as choosing its issuing company: only whoever issues this
+ * client's invoices.
+ */
+const setAccountInvoiceEmail = async (req, res) => {
+  try {
+    const userId = parseInt(req.params.userId);
+    if (!Number.isFinite(userId)) return res.status(400).json({ error: 'Cuenta no válida.' });
+    if (!(await canReadAccount(req.prisma, req.user, userId))) {
+      return res.status(403).json({ error: 'No puedes ver las facturas de esta cuenta.' });
+    }
+    const current = await resolveManualIssuerProfile(req.prisma, userId);
+    if (!current) return res.status(409).json({ error: 'Este cliente no tiene un emisor de facturas configurado.' });
+    if (!canConfigureBillingProfile(req.user, current.ownerId)) {
+      return res.status(403).json({ error: 'Solo quien emite las facturas de este cliente puede cambiar su correo.' });
+    }
+
+    const raw = String(req.body?.email ?? '').trim();
+    if (raw && !isEmail(raw)) return res.status(400).json({ error: 'Ese correo no es válido.' });
+    const email = raw || null;
+
+    const account = await req.prisma.user.update({ where: { id: userId }, data: { invoiceEmail: email } });
+    logAudit(req.prisma, {
+      userId,
+      actorId: req.user.id,
+      actorType: 'user',
+      action: 'invoice_email.set',
+      resourceType: 'user',
+      resourceId: String(userId),
+      details: { invoiceEmail: email },
+      req,
+    });
+    const fallback = await resolveReceiptEmail(req.prisma, account).catch(() => null);
+    res.json({ accountId: userId, invoiceEmail: { address: email, fallback } });
+  } catch (error) {
+    console.error('Error setting the invoice email:', error.message);
+    res.status(500).json({ error: 'No se pudo guardar el correo de facturas' });
   }
 };
 
@@ -768,7 +819,7 @@ const getPdf = async (req, res) => {
 // What each failure of an email means to the person who pressed the button.
 const EMAIL_ERRORS = {
   'no-recipient': 'La cuenta no tiene un correo al que mandar la factura. Ponle uno en «Correo para recibos».',
-  'no-sender': 'La cuenta que emite esta factura no tiene Google conectado. Conéctalo desde esa cuenta en Configuración → Google para poder enviar desde su correo.',
+  'no-sender': 'El correo desde el que se envían las facturas no está conectado en la cuenta que emite. Conéctalo entrando a esa cuenta, en Configuración → Google, o revisa «Enviar desde» en Datos de facturación.',
   failed: 'No se pudo enviar el correo. Inténtalo de nuevo en un momento.',
 };
 
@@ -835,6 +886,7 @@ module.exports = {
   listMine,
   listHistory,
   setAccountCompany,
+  setAccountInvoiceEmail,
   createManual,
   nextNumber,
   presentPayment,

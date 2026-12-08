@@ -515,3 +515,10 @@ test('a copy address that is not an email is refused, naming it', () => {
 test('a blank copy clears it', () => {
   assert.deepStrictEqual(sanitizeProfileInput({ invoiceEmailCc: '  ' }).data, { invoiceEmailCc: null });
 });
+
+test('«Enviar desde» takes one valid address, refuses a typo and clears on blank', () => {
+  assert.strictEqual(DEFAULTS.invoiceEmailFrom, null);
+  assert.deepStrictEqual(sanitizeProfileInput({ invoiceEmailFrom: ' admin@nebo.test ' }).data, { invoiceEmailFrom: 'admin@nebo.test' });
+  assert.match(sanitizeProfileInput({ invoiceEmailFrom: 'admin nebo' }).error, /admin nebo/);
+  assert.deepStrictEqual(sanitizeProfileInput({ invoiceEmailFrom: '' }).data, { invoiceEmailFrom: null });
+});
