@@ -28,6 +28,7 @@ const { renderInvoicePdf } = require('./invoicePdf');
 const { resolveReceiptEmail } = require('./creditCheckout');
 const paymentReport = require('./paymentReport');
 const gmailService = require('./gmailService');
+const correoServicio = require('./correoServicio');
 const { isEmail, parseEmailList } = require('../utils/emailAddress');
 
 const money = (n, currency = 'USD') => `${currency} ${(Number(n) || 0).toFixed(2)}`;
@@ -117,20 +118,38 @@ async function sendInvoiceEmail(prisma, invoiceRow, { purchase = null, to = null
     const pdf = await renderInvoicePdf(invoice);
     const subject = `${test ? '[PRUEBA] ' : ''}Factura ${invoice.number} · ${money(invoice.total, invoice.currency)}${accountName ? ` · ${accountName}` : ''}`;
 
-    const result = await gmailService.sendEmail(prisma, client, {
-      to: recipient,
-      cc,
-      subject,
-      html,
-      attachments: [{ filename: pdf.filename, contentType: 'application/pdf', content: pdf.buffer }],
-      senderUserId: profile.ownerId,
-      senderEmail: profile.invoiceEmailFrom || null,
-    });
+    const attachments = [{ filename: pdf.filename, contentType: 'application/pdf', content: pdf.buffer }];
+    let result;
+    if (correoServicio.configured()) {
+      // Nebo's mail service: it sends from the mailbox connected there. A typed
+      // «Enviar desde» that is not that mailbox is refused rather than sent
+      // from another address than the issuer asked for.
+      const wanted = (profile.invoiceEmailFrom || '').trim().toLowerCase();
+      if (wanted) {
+        const conn = await correoServicio.connection();
+        if (conn && conn.email && conn.email.toLowerCase() !== wanted) {
+          result = { sent: false, code: 'no-sender', reason: `${profile.invoiceEmailFrom} is not the mailbox connected in correo-servicio (${conn.email})` };
+        }
+      }
+      if (!result) {
+        result = await correoServicio.send({ to: recipient, cc, subject, html, senderName: issuerName, attachments });
+      }
+    } else {
+      result = await gmailService.sendEmail(prisma, client, {
+        to: recipient,
+        cc,
+        subject,
+        html,
+        attachments,
+        senderUserId: profile.ownerId,
+        senderEmail: profile.invoiceEmailFrom || null,
+      });
+      if (!result.sent) result.code = /no Google account/.test(result.reason || '') ? 'no-sender' : 'failed';
+    }
 
     if (!result.sent) {
-      const code = /no Google account/.test(result.reason || '') ? 'no-sender' : 'failed';
       console.warn(`[InvoiceEmail] ${invoice.number} not sent: ${result.reason}`);
-      return { sent: false, code, reason: result.reason };
+      return { sent: false, code: result.code || 'failed', reason: result.reason };
     }
 
     if (!test) {

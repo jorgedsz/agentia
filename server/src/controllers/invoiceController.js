@@ -818,8 +818,8 @@ const getPdf = async (req, res) => {
 
 // What each failure of an email means to the person who pressed the button.
 const EMAIL_ERRORS = {
-  'no-recipient': 'La cuenta no tiene un correo al que mandar la factura. Ponle uno en «Correo para recibos».',
-  'no-sender': 'El correo desde el que se envían las facturas no está conectado en la cuenta que emite. Conéctalo entrando a esa cuenta, en Configuración → Google, o revisa «Enviar desde» en Datos de facturación.',
+  'no-recipient': 'La cuenta no tiene un correo al que mandar la factura. Ponle uno en «Correo para las facturas de…», aquí en Facturas.',
+  'no-sender': 'El correo desde el que se envían las facturas no está conectado. Revisa «Enviar desde» en Datos de facturación: ahí dice cuál está conectado.',
   failed: 'No se pudo enviar el correo. Inténtalo de nuevo en un momento.',
 };
 

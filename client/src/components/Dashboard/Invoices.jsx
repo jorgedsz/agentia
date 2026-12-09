@@ -205,6 +205,7 @@ export default function Invoices() {
   // profile: a string, null when no Google is connected, undefined until loaded.
   const [emailSender, setEmailSender] = useState(undefined)
   const [emailSenders, setEmailSenders] = useState([])
+  const [emailVia, setEmailVia] = useState('google')
   // The address typed for the SELECTED client's invoices, as the input holds it.
   const [clientEmail, setClientEmail] = useState('')
   const [clientEmailSaving, setClientEmailSaving] = useState(false)
@@ -407,6 +408,7 @@ export default function Invoices() {
       setIssuerExists(!!data.exists)
       setEmailSender(data.emailSender ?? null)
       setEmailSenders(Array.isArray(data.emailSenders) ? data.emailSenders : [])
+      setEmailVia(data.emailVia || 'google')
       // Keep the company that was on screen if it still exists, else the default.
       const keep = list.find((c) => c.id === companyId) || list.find((c) => c.isDefault) || null
       setCompanyId(keep ? keep.id : null)
@@ -1295,6 +1297,7 @@ export default function Invoices() {
                     notConfiguredNote="Todavía no tienes perfil de facturación: lo que ves son los valores por defecto y se crean al guardar."
                     emailSender={emailSender}
                     emailSenders={emailSenders}
+                    emailVia={emailVia}
                   />
 
                   {/* The server's refusals, in the panel that caused them. */}

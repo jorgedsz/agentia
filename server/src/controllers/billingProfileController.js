@@ -12,6 +12,7 @@
 const { logAudit } = require('../utils/auditLog');
 const { isEmail } = require('../utils/emailAddress');
 const { senderOf, connectedAddresses } = require('../services/gmailService');
+const correoServicio = require('../services/correoServicio');
 const { canConfigureBillingProfile } = require('../utils/accountAccess');
 const { listIssuerProfiles, findOwnedProfile } = require('../utils/issuerProfile');
 
@@ -332,13 +333,27 @@ const get = async (req, res) => {
     // connected on the issuer's own account (services/invoiceEmail.js), or null
     // when there is none - the panel says so next to the switch, before anyone
     // turns it on. Never fatal: the profile is still worth showing without it.
-    const sender = await senderOf(req.prisma, ownerId).catch(() => null);
-    const senders = await connectedAddresses(req.prisma, ownerId).catch(() => []);
+    // With correo-servicio configured (services/correoServicio.js) the mailbox
+    // is the one connected there, the same for every issuer.
+    const viaService = correoServicio.configured();
+    let senderEmail = null;
+    let senders = [];
+    if (viaService) {
+      const conn = await correoServicio.connection().catch(() => null);
+      senderEmail = conn?.email || null;
+      senders = senderEmail ? [senderEmail] : [];
+    } else {
+      const sender = await senderOf(req.prisma, ownerId).catch(() => null);
+      senderEmail = sender?.senderEmail || null;
+      senders = await connectedAddresses(req.prisma, ownerId).catch(() => []);
+    }
     res.json({
-      emailSender: sender?.senderEmail || null,
-      // Every Google address connected on the issuer's account: what
-      // «Enviar desde» may be set to.
+      emailSender: senderEmail,
+      // Every address «Enviar desde» may be set to.
       emailSenders: senders,
+      // 'servicio' = Nebo's mail service, 'google' = a Google account
+      // connected on the issuer's account. The panel words its hints by it.
+      emailVia: viaService ? 'servicio' : 'google',
       // So the panel can tell "not configured yet" (defaults shown) from a
       // saved profile that happens to match them.
       exists: !!def,

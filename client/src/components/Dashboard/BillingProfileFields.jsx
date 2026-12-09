@@ -149,8 +149,13 @@ const LABEL = 'block text-xs font-medium uppercase tracking-wide text-gray-500 d
  *                                 then nothing is said about it.
  * @param {string[]} emailSenders  every Google address connected on the
  *                                 issuer's account: what «Enviar desde» may be.
+ * @param {string}   emailVia      'servicio' when the emails leave through
+ *                                 Nebo's mail service (correo-servicio, one
+ *                                 mailbox connected there), 'google' when they
+ *                                 leave from a Google account connected here.
  */
-export default function BillingProfileFields({ form, onChange, profileExists, taxHelp, chargeHelp, notConfiguredNote, emailSender, emailSenders }) {
+export default function BillingProfileFields({ form, onChange, profileExists, taxHelp, chargeHelp, notConfiguredNote, emailSender, emailSenders, emailVia }) {
+  const viaService = emailVia === 'servicio'
   const set = (patch) => onChange(patch)
 
   // The examples below use the rates actually typed into the fields, not a
@@ -299,14 +304,37 @@ export default function BillingProfileFields({ form, onChange, profileExists, ta
           if (typed) {
             return (
               <p className="text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-xl p-3 mt-1">
-                <strong>{form.invoiceEmailFrom.trim()} no está conectado</strong> en la cuenta que emite, así que no se
-                puede enviar desde ahí todavía (el cliente sigue recibiendo el reporte de consumo). Conéctalo entrando a
-                esa cuenta, en Configuración → Google{connected.length ? <>, o elige uno de los conectados: {emailSenders.join(', ')}</> : null}.
+                {viaService ? (
+                  <>
+                    <strong>{form.invoiceEmailFrom.trim()} no es el correo conectado</strong>, así que las facturas no
+                    saldrían (el cliente sigue recibiendo el reporte de consumo).
+                    {connected.length ? <> Los correos salen desde <strong>{emailSenders[0]}</strong>: déjalo vacío o pon ese.</> : null}
+                  </>
+                ) : (
+                  <>
+                    <strong>{form.invoiceEmailFrom.trim()} no está conectado</strong> en la cuenta que emite, así que no se
+                    puede enviar desde ahí todavía (el cliente sigue recibiendo el reporte de consumo). Conéctalo entrando a
+                    esa cuenta, en Configuración → Google{connected.length ? <>, o elige uno de los conectados: {emailSenders.join(', ')}</> : null}.
+                  </>
+                )}
               </p>
             )
           }
           if (emailSender) {
-            return <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1">Vacío: sale desde <strong>{emailSender}</strong>, la cuenta de Google conectada en la cuenta que emite.</p>
+            return (
+              <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1">
+                Vacío: sale desde <strong>{emailSender}</strong>
+                {viaService ? ', el correo conectado al servicio de correo de Nebo.' : ', la cuenta de Google conectada en la cuenta que emite.'}
+              </p>
+            )
+          }
+          if (viaService) {
+            return (
+              <p className="text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-xl p-3 mt-1">
+                <strong>El servicio de correo de Nebo no tiene un correo conectado</strong> (o no responde), así que las
+                facturas no se pueden enviar todavía (el cliente sigue recibiendo el reporte de consumo).
+              </p>
+            )
           }
           return (
             <p className="text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-xl p-3 mt-1">

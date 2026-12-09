@@ -245,3 +245,66 @@ test('no invoice for this account (or issuing failed): just the report', async (
   await afterSettlement({}, PURCHASE, broken);
   assert.deepStrictEqual(broken.calls, { issue: 1, email: 0, report: 1 });
 });
+
+// ---------------------------------------------------------------------------
+// Through correo-servicio (CORREO_URL + CORREO_CLAVE set): the mailbox is the
+// one connected there (admin@neboaiconsulting.com for client "nebo"), and
+// Gmail inside this platform is not touched.
+// ---------------------------------------------------------------------------
+
+const correoServicio = require('../src/services/correoServicio');
+
+function withService(t, { conn = { connected: true, email: 'admin@nebo.test', provider: 'google' }, result = { sent: true, senderEmail: 'admin@nebo.test', id: 'm1' } } = {}) {
+  const real = { send: correoServicio.send, connection: correoServicio.connection };
+  const env = { url: process.env.CORREO_URL, key: process.env.CORREO_CLAVE };
+  process.env.CORREO_URL = 'https://correo.test';
+  process.env.CORREO_CLAVE = 'k'.repeat(24);
+  const calls = [];
+  correoServicio.send = async (args) => { calls.push(args); return typeof result === 'function' ? result(args) : result; };
+  correoServicio.connection = async () => conn;
+  t.after(() => {
+    Object.assign(correoServicio, real);
+    if (env.url === undefined) delete process.env.CORREO_URL; else process.env.CORREO_URL = env.url;
+    if (env.key === undefined) delete process.env.CORREO_CLAVE; else process.env.CORREO_CLAVE = env.key;
+  });
+  return calls;
+}
+
+test('with correo-servicio configured the invoice goes through it, not through Gmail', async (t) => {
+  const calls = withService(t);
+  const prisma = makePrisma();
+  const result = await sendInvoiceEmail(prisma, INVOICE, { purchase: PURCHASE, auto: true });
+
+  assert.strictEqual(result.sent, true);
+  assert.strictEqual(result.senderEmail, 'admin@nebo.test');
+  assert.strictEqual(sent.length, 0);
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].to, 'proyecto@jh.test');
+  assert.deepStrictEqual(calls[0].cc, ['admin@nebo.test']);
+  assert.strictEqual(calls[0].senderName, 'LM CONSULTING GROUP USA LLC');
+  assert.strictEqual(calls[0].attachments[0].filename, 'FAC-000007.pdf');
+  assert.strictEqual(calls[0].attachments[0].content.slice(0, 5).toString(), '%PDF-');
+  assert.strictEqual(prisma._writes.invoice.length, 1);
+});
+
+test('correo-servicio: a typed «Enviar desde» that is not the connected mailbox is refused', async (t) => {
+  const calls = withService(t);
+  const result = await sendInvoiceEmail(makePrisma({ profile: { invoiceEmailFrom: 'otro@nebo.test' } }), INVOICE, { purchase: PURCHASE, auto: true });
+  assert.strictEqual(result.sent, false);
+  assert.strictEqual(result.code, 'no-sender');
+  assert.strictEqual(calls.length, 0);
+
+  // The same address, in other case, is fine.
+  const ok = await sendInvoiceEmail(makePrisma({ profile: { invoiceEmailFrom: 'Admin@Nebo.test' } }), INVOICE, { purchase: PURCHASE, auto: true });
+  assert.strictEqual(ok.sent, true);
+});
+
+test('correo-servicio: no mailbox connected there → no-sender, and the report goes out alone', async (t) => {
+  withService(t, { result: { sent: false, code: 'no-sender', reason: 'Este cliente no tiene una cuenta de correo conectada.' } });
+  const prisma = makePrisma();
+  const result = await sendInvoiceEmail(prisma, INVOICE, { purchase: PURCHASE, auto: true });
+  assert.strictEqual(result.sent, false);
+  assert.strictEqual(result.code, 'no-sender');
+  assert.strictEqual(prisma._writes.invoice.length, 0);
+  assert.strictEqual(prisma._writes.purchase.length, 0);
+});
