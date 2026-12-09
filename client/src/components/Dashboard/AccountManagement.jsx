@@ -105,6 +105,7 @@ export default function AccountManagement() {
   // Where this partner's invoice emails leave from (see BillingProfileFields).
   const [invoiceEmailSender, setInvoiceEmailSender] = useState(undefined)
   const [invoiceEmailSenders, setInvoiceEmailSenders] = useState([])
+  const [invoiceEmailVia, setInvoiceEmailVia] = useState('google')
 
   const openBillingModeModal = async (account) => {
     setModeTarget(account)
@@ -127,6 +128,7 @@ export default function AccountManagement() {
       setInvoiceProfileExists(!!data.exists)
       setInvoiceEmailSender(data.emailSender ?? null)
       setInvoiceEmailSenders(Array.isArray(data.emailSenders) ? data.emailSenders : [])
+      setInvoiceEmailVia(data.emailVia || 'google')
       setInvoiceForm(invoiceFormFrom(data.profile))
     } catch {
       // No profile yet (or it could not be read) — the form shows the same
@@ -1922,6 +1924,7 @@ export default function AccountManagement() {
                       notConfiguredNote="Este partner todavía no tiene perfil de facturación: lo que ves son los valores por defecto y se crean al guardar."
                       emailSender={invoiceEmailSender}
                       emailSenders={invoiceEmailSenders}
+                      emailVia={invoiceEmailVia}
                     />
                   </div>
                   )}
