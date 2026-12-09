@@ -22,17 +22,25 @@ router.post('/manual', controller.createManual);
 // it. Declared before '/:id' for the same reason as 'by-purchase'.
 router.get('/history', controller.listHistory);
 router.put('/accounts/:userId/company', controller.setAccountCompany);
+// Where this client's invoices are emailed. Same rule as its company.
+router.put('/accounts/:userId/invoice-email', controller.setAccountInvoiceEmail);
 
 // Where one client's own numbering stands, for that form to prefill. Literal
 // first segment, declared before '/:id' for the same reason.
 router.get('/next-number/:userId', controller.nextNumber);
 
 router.get('/:id', controller.getOne);
+// The PDF the client receives by email, made on the server.
+router.get('/:id/pdf', controller.getPdf);
 
 // Rebuilds the document from today's profile and account, KEEPING its number.
 // A write, and a narrower rule than the reads above: the OWNER or the partner
 // that issues it, never the client it is addressed to (see
 // canRegenerateInvoice).
 router.post('/:id/regenerate', controller.regenerate);
+
+// Emails the invoice now: to the client with the issuer's copy, or with
+// { to } only to that address, as a test. The issuer's rule, like regenerate.
+router.post('/:id/email', controller.sendByEmail);
 
 module.exports = router;

@@ -102,6 +102,9 @@ export default function AccountManagement() {
   // only for billingMode 'own_stripe'.
   const [invoiceForm, setInvoiceForm] = useState(EMPTY_INVOICE_PROFILE)
   const [invoiceProfileExists, setInvoiceProfileExists] = useState(false)
+  // Where this partner's invoice emails leave from (see BillingProfileFields).
+  const [invoiceEmailSender, setInvoiceEmailSender] = useState(undefined)
+  const [invoiceEmailSenders, setInvoiceEmailSenders] = useState([])
 
   const openBillingModeModal = async (account) => {
     setModeTarget(account)
@@ -122,6 +125,8 @@ export default function AccountManagement() {
     try {
       const { data } = await billingProfileAPI.get(account.id)
       setInvoiceProfileExists(!!data.exists)
+      setInvoiceEmailSender(data.emailSender ?? null)
+      setInvoiceEmailSenders(Array.isArray(data.emailSenders) ? data.emailSenders : [])
       setInvoiceForm(invoiceFormFrom(data.profile))
     } catch {
       // No profile yet (or it could not be read) — the form shows the same
@@ -1904,9 +1909,9 @@ export default function AccountManagement() {
                       onChange={(patch) => setInvoiceForm(f => ({ ...f, ...patch }))}
                       profileExists={invoiceProfileExists}
                       taxHelp={<>
-                        Mientras esté apagado no cambia nada: no se emite ninguna factura. Encendido, cada pago confirmado
-                        de <strong>todas las cuentas que dependen de este partner</strong> genera una factura con su
-                        numeración, y esa factura muestra el impuesto como línea aparte.
+                        Encendido, las facturas de <strong>todas las cuentas que dependen de este partner</strong>
+                        muestran el impuesto como línea aparte; apagado, salen sin impuesto. No decide si se generan:
+                        eso es la casilla de arriba.
                         {' '}<strong>Por sí solo no le cobra nada extra a nadie</strong>: eso es la casilla siguiente.
                       </>}
                       chargeHelp={<>
@@ -1915,6 +1920,8 @@ export default function AccountManagement() {
                         Apagado, cada cuenta paga exactamente el monto que pide.
                       </>}
                       notConfiguredNote="Este partner todavía no tiene perfil de facturación: lo que ves son los valores por defecto y se crean al guardar."
+                      emailSender={invoiceEmailSender}
+                      emailSenders={invoiceEmailSenders}
                     />
                   </div>
                   )}

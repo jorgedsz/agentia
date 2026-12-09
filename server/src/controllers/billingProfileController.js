@@ -10,6 +10,8 @@
 // account it does not own.
 
 const { logAudit } = require('../utils/auditLog');
+const { isEmail } = require('../utils/emailAddress');
+const { senderOf, connectedAddresses } = require('../services/gmailService');
 const { canConfigureBillingProfile } = require('../utils/accountAccess');
 const { listIssuerProfiles, findOwnedProfile } = require('../utils/issuerProfile');
 
@@ -48,6 +50,10 @@ const DEFAULTS = {
   site2Address: null,
   contactEmail: null,
   contactWeb: null,
+  invoiceEmailEnabled: false,
+  autoInvoiceEnabled: false,
+  invoiceEmailCc: null,
+  invoiceEmailFrom: null,
 };
 
 // The editable fields, by kind. This allow-list IS the write surface: `req.body`
@@ -65,7 +71,9 @@ const TEXT_FIELDS = [
 // The two tax switches. Separate on purpose: `taxEnabled` makes this partner's
 // INVOICES show the tax, `chargeTaxToClient` also charges it on top of every
 // payment. See BillingProfile in schema.prisma and utils/taxes.js.
-const BOOL_FIELDS = ['taxEnabled', 'chargeTaxToClient'];
+// `autoInvoiceEnabled` decides whether payments are invoiced at all, and
+// `invoiceEmailEnabled` whether those invoices are emailed.
+const BOOL_FIELDS = ['taxEnabled', 'chargeTaxToClient', 'autoInvoiceEnabled', 'invoiceEmailEnabled'];
 const RATE_FIELDS = ['taxRate', 'retentionRate'];
 const INT_FIELDS = ['invoiceNextNumber', 'invoicePadding', 'dueDays'];
 
@@ -176,6 +184,31 @@ function sanitizeProfileInput(body = {}) {
     data[key] = value || null;
   }
 
+  // The copy of every invoice email (services/invoiceEmail.js). A list,
+  // separated by commas; each address is checked so a typo is refused here
+  // rather than discovered as a bounced copy. Blank clears it.
+  if (body.invoiceEmailCc !== undefined) {
+    const raw = String(body.invoiceEmailCc ?? '').trim();
+    if (!raw) {
+      data.invoiceEmailCc = null;
+    } else {
+      const parts = raw.split(/[,;\n]/).map((a) => a.trim()).filter(Boolean);
+      const bad = parts.find((a) => !isEmail(a));
+      if (bad) return { error: `«${bad}» no es un correo válido para la copia.` };
+      data.invoiceEmailCc = parts.join(', ');
+    }
+  }
+
+  // The mailbox the invoices leave from. One address, checked like the copy;
+  // whether it is actually connected is told by GET (emailSenders), not
+  // refused here - the issuer may type it before connecting it. Blank = the
+  // Google account connected on the issuer's account.
+  if (body.invoiceEmailFrom !== undefined) {
+    const raw = String(body.invoiceEmailFrom ?? '').trim();
+    if (raw && !isEmail(raw)) return { error: `«${raw}» no es un correo válido para enviar las facturas.` };
+    data.invoiceEmailFrom = raw || null;
+  }
+
   // The company's name in the panel. Free text, short, never printed on a
   // document. Blank is refused rather than defaulted: two companies both called
   // "Principal" in one selector is how somebody invoices from the wrong one.
@@ -261,6 +294,11 @@ function audit(req, ownerId, action, profile, fields) {
     details: {
       fields,
       label: profile.label,
+      // The two switches that decide what happens after a payment: whether an
+      // invoice is issued, and whether it is emailed. Logged so "why did the
+      // invoices stop" has an answer in the audit log.
+      autoInvoiceEnabled: profile.autoInvoiceEnabled,
+      invoiceEmailEnabled: profile.invoiceEmailEnabled,
       taxEnabled: profile.taxEnabled,
       // Logged next to taxEnabled because this is the one that moves money:
       // turning it on makes every client of this company pay the tax on top of
@@ -290,7 +328,17 @@ const get = async (req, res) => {
     if (ownerId === null) return;
     const profiles = await listIssuerProfiles(req.prisma, ownerId);
     const def = profiles[0] || null;
+    // The mailbox this issuer's invoice emails leave from: the Google account
+    // connected on the issuer's own account (services/invoiceEmail.js), or null
+    // when there is none - the panel says so next to the switch, before anyone
+    // turns it on. Never fatal: the profile is still worth showing without it.
+    const sender = await senderOf(req.prisma, ownerId).catch(() => null);
+    const senders = await connectedAddresses(req.prisma, ownerId).catch(() => []);
     res.json({
+      emailSender: sender?.senderEmail || null,
+      // Every Google address connected on the issuer's account: what
+      // «Enviar desde» may be set to.
+      emailSenders: senders,
       // So the panel can tell "not configured yet" (defaults shown) from a
       // saved profile that happens to match them.
       exists: !!def,

@@ -46,6 +46,7 @@ model User {
   portalToken                 String?               @unique // Shareable read-only portal token
   paymentToken                String?               @unique // Token for the public payment page (/pay/:token). Separate from portalToken on purpose: the payment page can be embedded in someone else's site and must not expose call or message history.
   receiptEmail                String? // Where Stripe sends the receipt for this account's payments. Set on a partner, it is the default for every account under it; empty falls back to the account's own email.
+  invoiceEmail                String? // Where this account's INVOICES are emailed (services/invoiceEmail.js), set by its issuer from the Facturas screen. Empty falls back to the receipt address above, through the same chain.
   // ── LEGACY, unused (Whop removed 2026-11; kept for history, no migration) ──
   whopCustomerId              String? // LEGACY: Whop customer/user ID
   whopMemberId                String? // LEGACY: Whop member id (mber_xxx)
@@ -915,6 +916,33 @@ model BillingProfile {
   site2Address      String?
   contactEmail      String?
   contactWeb        String?
+  // EMAILING THE INVOICE. Off by default, so an issuer that never opens this
+  // setting behaves exactly as before: the usage report alone, as always.
+  //
+  // On, every invoice this company issues for a settled payment is emailed to
+  // the client in ONE message - the invoice as a PDF attachment and the usage
+  // report in the body - instead of the report on its own. It goes out through
+  // Gmail from the Google account connected on the issuer's account (see
+  // services/gmailService.js), to the client's receipt address.
+  //
+  // `invoiceEmailCc` is a copy of every such email, so the issuer can see in its
+  // own inbox that the message really left. Comma-separated, may be empty.
+  invoiceEmailEnabled Boolean @default(false)
+  // WHETHER A SETTLED PAYMENT PRODUCES AN INVOICE AT ALL. Its own switch since
+  // 2026-12: it used to be `taxEnabled`, which made "show the tax" and "issue
+  // invoices" one decision - so an issuer with no tax to show (rate 0, only a
+  // retención) had to leave the tax switched on just to get documents, and
+  // switching the tax off silently stopped every invoice. Now this decides IF
+  // an invoice is issued and `taxEnabled` decides only whether it carries the
+  // tax. Off by default: `prisma db push` adds it as false on every profile.
+  autoInvoiceEnabled  Boolean @default(false)
+  invoiceEmailCc      String?
+  // The mailbox the invoices leave FROM, typed by the issuer. Gmail only sends
+  // as an account it is connected to, so this must be one of the Google
+  // accounts connected on the issuer's own account; empty means "the one
+  // connected there" (the most recent, when there are several). A typed
+  // address that is not connected is not sent from - the panel says so.
+  invoiceEmailFrom    String?
   invoices          Invoice[]
   sequences         InvoiceSequence[]
   createdAt         DateTime  @default(now())
@@ -1002,6 +1030,12 @@ model Invoice {
   // column is printed on the document itself ("Regenerada el ...") rather than
   // only kept for the panel.
   regeneratedAt    DateTime?
+  // The last time this invoice was emailed to the CLIENT, and to which address
+  // (the copy is not recorded here). Null means it never was: issued before the
+  // emailing existed, or the issuer has it switched off, or the send failed.
+  // A test send to another address leaves both untouched.
+  emailedAt        DateTime?
+  emailedTo        String?
   createdAt        DateTime        @default(now())
 
   // Per client, not per issuer: every client of an issuer counts its own

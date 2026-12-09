@@ -183,11 +183,21 @@ function Site({ site }) {
  * button, and it THROWS an Error whose message is already in Spanish when the
  * rebuild failed. No HTTP shape reaches this file.
  */
-export default function InvoiceDocument({ invoice, onClose, onRegenerate }) {
+/**
+ * `onSendEmail(to)` and `onViewEmailPdf()` are optional too, and follow the same
+ * contract: absent, no button. `onSendEmail(null)` emails the client;
+ * `onSendEmail('a@b.com')` sends a test copy only there. Both resolve to a note
+ * or throw an Error whose message is already in Spanish.
+ */
+export default function InvoiceDocument({ invoice, onClose, onRegenerate, onSendEmail, onViewEmailPdf }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [regenerating, setRegenerating] = useState(false)
   const [notice, setNotice] = useState('')
+  // The «Enviar por correo» panel: closed until asked for.
+  const [emailOpen, setEmailOpen] = useState(false)
+  const [testTo, setTestTo] = useState('')
+  const [sending, setSending] = useState(false)
 
   if (!invoice) return null
 
@@ -295,6 +305,36 @@ export default function InvoiceDocument({ invoice, onClose, onRegenerate }) {
     }
   }
 
+  // Email it - to the client (to = null) or, as a test, only to `to`. Asked
+  // before going to the client, because that one cannot be taken back.
+  const sendEmail = async (to) => {
+    if (!onSendEmail || sending) return
+    if (!to && !window.confirm(`Se va a enviar la factura ${invoice.number || ''} al correo del cliente, con la copia configurada. ¿Continuar?`)) return
+    setSending(true)
+    setError('')
+    setNotice('')
+    try {
+      const note = await onSendEmail(to || null)
+      if (note) setNotice(note)
+    } catch (err) {
+      setError(err?.message || 'No se pudo enviar la factura')
+    } finally {
+      setSending(false)
+    }
+  }
+
+  const viewEmailPdf = async () => {
+    if (!onViewEmailPdf) return
+    setError('')
+    try {
+      await onViewEmailPdf()
+    } catch (err) {
+      setError(err?.message || 'No se pudo generar el PDF del correo')
+    }
+  }
+
+  const testValid = /^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/.test(testTo.trim())
+
   return (
     <div className="fixed inset-0 bg-black/50 flex items-start justify-center z-50 p-4 overflow-y-auto" onClick={onClose}>
       <div
@@ -314,6 +354,15 @@ export default function InvoiceDocument({ invoice, onClose, onRegenerate }) {
                 at a wrong invoice reaches for it — and deliberately NOT inside
                 the printed node below, which has to stay exactly what it
                 prints. */}
+            {onSendEmail && (
+              <button
+                onClick={() => setEmailOpen((v) => !v)}
+                disabled={sending || regenerating || busy}
+                className="px-3 py-1.5 text-xs border border-gray-300 dark:border-dark-border rounded-lg text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-dark-hover disabled:opacity-50"
+              >
+                Enviar por correo
+              </button>
+            )}
             {onRegenerate && (
               <button
                 onClick={regenerate}
@@ -339,6 +388,52 @@ export default function InvoiceDocument({ invoice, onClose, onRegenerate }) {
             </button>
           </div>
         </div>
+
+        {/* Sending it. Chrome, not document: none of this is printed. */}
+        {onSendEmail && emailOpen && (
+          <div className="px-5 py-3 border-b border-gray-200 dark:border-dark-border space-y-2 text-xs text-gray-700 dark:text-gray-300">
+            <p>
+              {invoice.emailedAt
+                ? <>Enviada al cliente el <strong>{fmtDate(invoice.emailedAt)}</strong> a <strong>{invoice.emailedTo}</strong>.</>
+                : <>Esta factura todavía no se ha enviado al cliente.</>}
+              {' '}El correo lleva la factura en PDF y, si viene de un pago, el reporte de consumo.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => sendEmail(null)}
+                disabled={sending}
+                className="px-3 py-1.5 bg-primary-600 text-white rounded-lg hover:bg-primary-700 disabled:opacity-50"
+              >
+                {sending ? 'Enviando…' : (invoice.emailedAt ? 'Volver a enviar al cliente' : 'Enviar al cliente')}
+              </button>
+              {onViewEmailPdf && (
+                <button
+                  onClick={viewEmailPdf}
+                  className="px-3 py-1.5 border border-gray-300 dark:border-dark-border rounded-lg hover:bg-gray-50 dark:hover:bg-dark-hover"
+                >
+                  Ver PDF del correo
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="email"
+                value={testTo}
+                onChange={(e) => setTestTo(e.target.value)}
+                placeholder="correo@para-la-prueba.com"
+                className="px-2 py-1.5 border border-gray-200 dark:border-dark-border rounded-lg bg-white dark:bg-dark-bg text-gray-900 dark:text-white min-w-[220px]"
+              />
+              <button
+                onClick={() => sendEmail(testTo.trim())}
+                disabled={sending || !testValid}
+                className="px-3 py-1.5 border border-gray-300 dark:border-dark-border rounded-lg hover:bg-gray-50 dark:hover:bg-dark-hover disabled:opacity-50"
+              >
+                Enviar prueba
+              </button>
+              <span className="text-gray-500 dark:text-gray-400">Solo a ese correo, sin copia, y no cuenta como enviada al cliente.</span>
+            </div>
+          </div>
+        )}
 
         {error && (
           <p className="px-5 pt-3 text-xs text-red-600 dark:text-red-400">{error}</p>

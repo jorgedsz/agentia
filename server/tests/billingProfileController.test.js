@@ -488,3 +488,37 @@ test('the counter still may not move backwards once a company has issued', async
   assert.strictEqual(res.statusCode, 400);
   assert.match(res.body.error, /no puede retroceder/);
 });
+
+// ---------------------------------------------------------------------------
+// Emailing the invoice
+// ---------------------------------------------------------------------------
+
+test('the automatic-invoice switch is writable and off by default', () => {
+  assert.strictEqual(DEFAULTS.autoInvoiceEnabled, false);
+  assert.deepStrictEqual(sanitizeProfileInput({ autoInvoiceEnabled: 1 }).data, { autoInvoiceEnabled: true });
+  assert.deepStrictEqual(sanitizeProfileInput({ autoInvoiceEnabled: false }).data, { autoInvoiceEnabled: false });
+});
+
+test('the emailing switch and its copy are writable, and off/empty by default', () => {
+  assert.strictEqual(DEFAULTS.invoiceEmailEnabled, false);
+  assert.strictEqual(DEFAULTS.invoiceEmailCc, null);
+  const { data, error } = sanitizeProfileInput({ invoiceEmailEnabled: 'yes', invoiceEmailCc: ' admin@nebo.test ; otra@nebo.test ' });
+  assert.strictEqual(error, undefined);
+  assert.deepStrictEqual(data, { invoiceEmailEnabled: true, invoiceEmailCc: 'admin@nebo.test, otra@nebo.test' });
+});
+
+test('a copy address that is not an email is refused, naming it', () => {
+  const { error } = sanitizeProfileInput({ invoiceEmailCc: 'admin@nebo.test, admin-nebo' });
+  assert.match(error, /admin-nebo/);
+});
+
+test('a blank copy clears it', () => {
+  assert.deepStrictEqual(sanitizeProfileInput({ invoiceEmailCc: '  ' }).data, { invoiceEmailCc: null });
+});
+
+test('«Enviar desde» takes one valid address, refuses a typo and clears on blank', () => {
+  assert.strictEqual(DEFAULTS.invoiceEmailFrom, null);
+  assert.deepStrictEqual(sanitizeProfileInput({ invoiceEmailFrom: ' admin@nebo.test ' }).data, { invoiceEmailFrom: 'admin@nebo.test' });
+  assert.match(sanitizeProfileInput({ invoiceEmailFrom: 'admin nebo' }).error, /admin nebo/);
+  assert.deepStrictEqual(sanitizeProfileInput({ invoiceEmailFrom: '' }).data, { invoiceEmailFrom: null });
+});

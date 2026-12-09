@@ -391,5 +391,6 @@ module.exports = {
   buildPaymentReport,
   renderPaymentReportHtml,
   sendPaymentReport,
+  brandOf,
   TIMEZONE,
 };

@@ -70,7 +70,7 @@ const PROFILE = {
   id: 5,
   // The invoice's tax comes off THESE two, at issue time - never off the
   // purchase, which only records what the card actually paid.
-  taxEnabled: true,
+  autoInvoiceEnabled: true, taxEnabled: true,
   taxRate: 27,
   taxLabel: 'ITBIS',
   dueDays: 0,
@@ -278,7 +278,7 @@ test('buildInvoiceData rounds the tax to the cent, half up, like the charge path
 // (round2 on a float product here, integer cents there), swept against each
 // other.
 test('the invoice tax agrees with the charge path at every cent, so a charged invoice matches the card', () => {
-  const CHARGED = { taxEnabled: true, chargeTaxToClient: true, taxRate: 27, taxLabel: 'ITBIS' };
+  const CHARGED = { autoInvoiceEnabled: true, taxEnabled: true, chargeTaxToClient: true, taxRate: 27, taxLabel: 'ITBIS' };
   let checked = 0;
   for (let cents = 1; cents <= 50000; cents++) {
     const credits = cents / 100;
@@ -401,7 +401,7 @@ const PARTNER = { id: 9, role: 'AGENCY', agencyId: null, whitelabelId: null, bil
 const CLIENT_UNDER_PARTNER = { ...CLIENT, role: 'CLIENT', agencyId: 9, whitelabelId: null, billingMode: 'platform' };
 
 test('issueInvoiceForPurchase takes the correlative, bumps the profile, and creates the invoice', async () => {
-  const profile = { ...PROFILE, ownerId: 9, invoicePrefix: 'FAC-', invoicePadding: 6, invoiceNextNumber: 124, taxEnabled: true, taxRate: 27 };
+  const profile = { ...PROFILE, ownerId: 9, invoicePrefix: 'FAC-', invoicePadding: 6, invoiceNextNumber: 124, autoInvoiceEnabled: true, taxEnabled: true, taxRate: 27 };
   const prisma = makeFakePrisma({ client: CLIENT_UNDER_PARTNER, partner: PARTNER, profile });
 
   const invoice = await issueInvoiceForPurchase(prisma, PURCHASE);
@@ -418,7 +418,7 @@ test('issueInvoiceForPurchase takes the correlative, bumps the profile, and crea
 test('issueInvoiceForPurchase writes a 127 invoice for a 100 payment when the tax is only shown', async () => {
   const profile = {
     ...PROFILE, ownerId: 9, invoicePrefix: 'FAC-', invoicePadding: 6, invoiceNextNumber: 7,
-    taxEnabled: true, chargeTaxToClient: false, taxRate: 27,
+    autoInvoiceEnabled: true, taxEnabled: true, chargeTaxToClient: false, taxRate: 27,
   };
   const prisma = makeFakePrisma({ client: CLIENT_UNDER_PARTNER, partner: PARTNER, profile });
 
@@ -437,7 +437,7 @@ test('issueInvoiceForPurchase writes a 127 invoice for a 100 payment when the ta
 test('issueInvoiceForPurchase matches the card when the tax was charged on top', async () => {
   const profile = {
     ...PROFILE, ownerId: 9, invoicePrefix: 'FAC-', invoicePadding: 6, invoiceNextNumber: 7,
-    taxEnabled: true, chargeTaxToClient: true, taxRate: 27,
+    autoInvoiceEnabled: true, taxEnabled: true, chargeTaxToClient: true, taxRate: 27,
   };
   const prisma = makeFakePrisma({ client: CLIENT_UNDER_PARTNER, partner: PARTNER, profile });
 
@@ -451,7 +451,7 @@ test('issueInvoiceForPurchase matches the card when the tax was charged on top',
 });
 
 test('issueInvoiceForPurchase returns the existing invoice without taking a new number', async () => {
-  const profile = { ...PROFILE, ownerId: 9, invoicePrefix: 'FAC-', invoicePadding: 6, invoiceNextNumber: 124, taxEnabled: true, taxRate: 27 };
+  const profile = { ...PROFILE, ownerId: 9, invoicePrefix: 'FAC-', invoicePadding: 6, invoiceNextNumber: 124, autoInvoiceEnabled: true, taxEnabled: true, taxRate: 27 };
   const existingInvoice = { id: 1, number: 'FAC-000050', creditPurchaseId: PURCHASE.id };
   const prisma = makeFakePrisma({ client: CLIENT_UNDER_PARTNER, partner: PARTNER, profile, existingInvoice });
 
@@ -463,8 +463,10 @@ test('issueInvoiceForPurchase returns the existing invoice without taking a new 
   assert.strictEqual(prisma._nextNumber(), 124);
 });
 
-test('issueInvoiceForPurchase returns null when the governing profile has taxEnabled false', async () => {
-  const profile = { ...PROFILE, ownerId: 9, invoicePrefix: 'FAC-', invoicePadding: 6, invoiceNextNumber: 124, taxEnabled: false, taxRate: 27 };
+// Since 2026-12 the switch that decides IF an invoice is issued is its own,
+// autoInvoiceEnabled; taxEnabled only decides whether it shows the tax.
+test('issueInvoiceForPurchase returns null when automatic invoices are off, whatever the tax says', async () => {
+  const profile = { ...PROFILE, ownerId: 9, invoicePrefix: 'FAC-', invoicePadding: 6, invoiceNextNumber: 124, autoInvoiceEnabled: false, taxEnabled: true, taxRate: 27 };
   const prisma = makeFakePrisma({ client: CLIENT_UNDER_PARTNER, partner: PARTNER, profile });
 
   const invoice = await issueInvoiceForPurchase(prisma, PURCHASE);
@@ -472,6 +474,25 @@ test('issueInvoiceForPurchase returns null when the governing profile has taxEna
   assert.strictEqual(invoice, null);
   assert.strictEqual(prisma._calls.sequenceWrite, 0);
   assert.strictEqual(prisma._calls.invoiceCreate, 0);
+});
+
+test('issueInvoiceForPurchase issues WITHOUT a tax row when automatic invoices are on and the tax is off', async () => {
+  // The JH case: LM issues every top-up with a 27% retención and no tax.
+  const profile = {
+    ...PROFILE, ownerId: 9, invoicePrefix: 'FAC-', invoicePadding: 6, invoiceNextNumber: 124,
+    autoInvoiceEnabled: true, taxEnabled: false, taxRate: 27, retentionRate: 27,
+  };
+  const prisma = makeFakePrisma({ client: CLIENT_UNDER_PARTNER, partner: PARTNER, profile });
+
+  const invoice = await issueInvoiceForPurchase(prisma, { ...PURCHASE, amount: 1600, credits: 1600, taxRate: 0, taxAmount: 0 });
+
+  assert.ok(invoice);
+  assert.strictEqual(invoice.number, 'FAC-000124');
+  assert.strictEqual(invoice.taxRate, 0);
+  assert.strictEqual(invoice.taxAmount, 0);
+  assert.strictEqual(invoice.subtotal, 2191.78);
+  assert.strictEqual(invoice.retention, 591.78);
+  assert.strictEqual(invoice.total, 1600);
 });
 
 test('issueInvoiceForPurchase returns null when there is no profile at all', async () => {
@@ -676,7 +697,7 @@ test('buildRegeneratedInvoiceData zeroes the tax when the issuer has switched it
 // The owner's configuration: the retention on, the tax off. taxEnabled stays
 // TRUE because that is the flag that lets invoices be issued at all (see
 // issueInvoiceForPurchase); it is the RATE that is 0, so no tax row prints.
-const RETAINED = { ...PROFILE, taxEnabled: true, taxRate: 0, retentionRate: 27 };
+const RETAINED = { ...PROFILE, autoInvoiceEnabled: true, taxEnabled: true, taxRate: 0, retentionRate: 27 };
 
 // `credits` is the money RECEIVED now, so it is also `amount`: these purchases
 // are the no-tax-on-the-card case, which is the only one the owner's document
@@ -749,7 +770,7 @@ test('a profile with no retentionRate column value at all behaves as 0', () => {
 });
 
 test('both at once: the tax is taken on the grossed-up net, and the total is what came in plus the tax', () => {
-  const both = { ...PROFILE, taxEnabled: true, taxRate: 18, retentionRate: 10 };
+  const both = { ...PROFILE, autoInvoiceEnabled: true, taxEnabled: true, taxRate: 18, retentionRate: 10 };
   const data = retainedData(100, both);
   // 100 / 0.9 = 111.111... -> 111.11
   assert.strictEqual(data.subtotal, 111.11);
@@ -793,7 +814,7 @@ test('TOTAL A PAGAR equals the money received, to the cent, across a full sweep'
   let mismatches = 0;
   let retentionDifferences = 0;
   for (const rate of rates) {
-    const profile = { ...PROFILE, taxEnabled: true, taxRate: 0, retentionRate: rate };
+    const profile = { ...PROFILE, autoInvoiceEnabled: true, taxEnabled: true, taxRate: 0, retentionRate: rate };
     for (let cents = 1; cents <= 100000; cents++) {
       const received = cents / 100;
       const data = retainedData(received, profile);
@@ -809,7 +830,7 @@ test('TOTAL A PAGAR equals the money received, to the cent, across a full sweep'
 });
 
 test('the sweep holds with a tax on top: the total is the money plus the tax', () => {
-  const both = { ...PROFILE, taxEnabled: true, taxRate: 27, retentionRate: 27 };
+  const both = { ...PROFILE, autoInvoiceEnabled: true, taxEnabled: true, taxRate: 27, retentionRate: 27 };
   for (let cents = 1; cents <= 20000; cents++) {
     const received = cents / 100;
     const data = retainedData(received, both);
@@ -824,12 +845,12 @@ test('the sweep holds with a tax on top: the total is the money plus the tax', (
 // negative net - must never be filed. It throws instead, which inside the
 // issuance transaction rolls the correlative back.
 test('a retención of exactly 100 throws instead of producing an Infinite net', () => {
-  const all = { ...PROFILE, taxEnabled: true, taxRate: 0, retentionRate: 100 };
+  const all = { ...PROFILE, autoInvoiceEnabled: true, taxEnabled: true, taxRate: 0, retentionRate: 100 };
   assert.throws(() => retainedData(100, all), /retentionRate must be below 100/);
 });
 
 test('a retención above 100 throws too, rather than inverting the document', () => {
-  const over = { ...PROFILE, taxEnabled: true, taxRate: 0, retentionRate: 120 };
+  const over = { ...PROFILE, autoInvoiceEnabled: true, taxEnabled: true, taxRate: 0, retentionRate: 120 };
   assert.throws(() => retainedData(100, over), RangeError);
 });
 
@@ -1003,7 +1024,7 @@ test('with no client left either, paidAt is still left alone', () => {
 test('issueInvoiceForPurchase writes the payment date onto the row it creates', async () => {
   const profile = {
     ...PROFILE, ownerId: 9, invoicePrefix: 'FAC-', invoicePadding: 6, invoiceNextNumber: 31,
-    taxEnabled: true, taxRate: 27,
+    autoInvoiceEnabled: true, taxEnabled: true, taxRate: 27,
   };
   const prisma = makeFakePrisma({ client: CLIENT_UNDER_PARTNER, partner: PARTNER, profile });
   const purchase = { ...PURCHASE, createdAt: STARTED_AT, settledAt: SETTLED_AT };
@@ -1025,7 +1046,7 @@ test('issueInvoiceForPurchase writes the payment date onto the row it creates', 
 // His accountant's own paper: no tax row at all, a 27% withholding.
 const RETENTION_PROFILE = {
   ...PROFILE, ownerId: 9, invoicePrefix: 'FAC-', invoicePadding: 6, invoiceNextNumber: 200,
-  taxEnabled: true, taxRate: 0, retentionRate: 27,
+  autoInvoiceEnabled: true, taxEnabled: true, taxRate: 0, retentionRate: 27,
 };
 
 function manualPrisma(profile) {
@@ -1284,7 +1305,7 @@ test('resolveManualIssuerProfile returns null when nothing governs the account a
 test('the AUTOMATIC path is unchanged: a settled payment under a non-Stripe partner still issues nothing, even with a profile on file', async () => {
   for (const billingMode of ['manual', 'own_whop']) {
     const partner = { id: 9, role: 'AGENCY', agencyId: null, whitelabelId: null, billingMode };
-    const profile = { ...PROFILE_OF_9, taxEnabled: true, taxRate: 27 };
+    const profile = { ...PROFILE_OF_9, autoInvoiceEnabled: true, taxEnabled: true, taxRate: 27 };
     const prisma = makeFakePrisma({
       client: { ...CLIENT, role: 'CLIENT', agencyId: 9, whitelabelId: null, billingMode: null },
       partner,
@@ -1409,7 +1430,7 @@ test('a typed number the client already holds is refused and nothing is written'
 // The counter may sit inside a range already used after a number was returned;
 // an automatic invoice behind a card charge must step over it, never collide.
 test('an automatic invoice skips the numbers the client already holds', async () => {
-  const profile = { ...PROFILE, ownerId: 9, invoicePrefix: 'FAC-', invoicePadding: 6, invoiceNextNumber: 11, taxEnabled: true, taxRate: 27 };
+  const profile = { ...PROFILE, ownerId: 9, invoicePrefix: 'FAC-', invoicePadding: 6, invoiceNextNumber: 11, autoInvoiceEnabled: true, taxEnabled: true, taxRate: 27 };
   const prisma = makeFakePrisma({
     client: CLIENT_UNDER_PARTNER, partner: PARTNER, profile, held: ['FAC-000011', 'FAC-000012'],
   });

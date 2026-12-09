@@ -70,9 +70,17 @@ async function settleCreditPurchase(prisma, purchase, { paymentIntentId, payload
       .catch((err) => console.error('[Credits] Could not settle the billing period:', err.message));
   }
 
-  // Email the client the usage this payment covers. Fire-and-forget on purpose:
-  // the money is already in and the balance already updated, so a mail problem
-  // must never turn a good payment into an error.
+  // What follows a payment, fire-and-forget on purpose: the money is already in
+  // and the balance already updated, so neither a mail problem nor a failure to
+  // produce the fiscal document may ever turn a good payment into an error.
+  //
+  // ONE CHAIN, IN ORDER (services/invoiceEmail.js afterSettlement): issue the
+  // invoice for the partners that need one, then email it with the usage report
+  // in the body when the issuer has that switched on - otherwise, or when that
+  // email cannot go out, the usage report on its own exactly as before. It used
+  // to be two independent calls; the email now carries the invoice, so the
+  // second step needs the first. A payment left without an invoice is still
+  // repaired on demand later - issuing is idempotent.
   //
   // Started inside a Promise.resolve().then() so the `require` itself is
   // covered too: a module that fails to load, or an export that is missing,
@@ -80,24 +88,8 @@ async function settleCreditPurchase(prisma, purchase, { paymentIntentId, payload
   // would escape past the balance update above - exactly what this comment
   // promises cannot happen - and answer 500 on a charge that succeeded.
   Promise.resolve()
-    .then(() => require('../services/paymentReport').sendPaymentReport(prisma, settled))
-    .catch((err) => console.error('[Credits] Payment report failed:', err.message));
-
-  // Issue the fiscal document for this payment, for the partners that need one
-  // (none at all when no tax-enabled issuer governs the account — then this
-  // returns null and nothing happens). Fire-and-forget for the same reason as
-  // the report above: the money is in and the balance is updated, so failing to
-  // produce the document must never turn a good payment into an error. A
-  // payment left without an invoice is repaired on demand later — issuing is
-  // idempotent, so the repair hands back the existing invoice rather than
-  // burning a second number on the same payment.
-  //
-  // Same Promise.resolve() wrapper as the report above, for the same reason:
-  // it is what makes the `require` failing count as a rejection instead of a
-  // synchronous throw that no .catch() here could ever see.
-  Promise.resolve()
-    .then(() => require('../services/invoiceService').issueInvoiceForPurchase(prisma, settled))
-    .catch((err) => console.error('[Credits] Could not issue the invoice:', err.message));
+    .then(() => require('../services/invoiceEmail').afterSettlement(prisma, settled))
+    .catch((err) => console.error('[Credits] After-payment steps failed:', err.message));
 
   return true;
 }

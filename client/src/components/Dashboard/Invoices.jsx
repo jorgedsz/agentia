@@ -201,6 +201,13 @@ export default function Invoices() {
   const [issuerOpen, setIssuerOpen] = useState(false)
   const [issuerForm, setIssuerForm] = useState(EMPTY_INVOICE_PROFILE)
   const [issuerExists, setIssuerExists] = useState(false)
+  // The mailbox invoice emails leave from, as the server reports it with the
+  // profile: a string, null when no Google is connected, undefined until loaded.
+  const [emailSender, setEmailSender] = useState(undefined)
+  const [emailSenders, setEmailSenders] = useState([])
+  // The address typed for the SELECTED client's invoices, as the input holds it.
+  const [clientEmail, setClientEmail] = useState('')
+  const [clientEmailSaving, setClientEmailSaving] = useState(false)
   const [issuerLoaded, setIssuerLoaded] = useState(false)
   const [issuerSaving, setIssuerSaving] = useState(false)
   const [issuerMsg, setIssuerMsg] = useState('')
@@ -321,12 +328,32 @@ export default function Invoices() {
     try {
       const { data: res } = await invoicesAPI.history(id)
       if (historySeq.current !== seq) return
-      setHistory({ subject: String(id), invoices: Array.isArray(res.invoices) ? res.invoices : [], company: res.company || null })
+      setHistory({ subject: String(id), invoices: Array.isArray(res.invoices) ? res.invoices : [], company: res.company || null, invoiceEmail: res.invoiceEmail || null })
+      setClientEmail(res.invoiceEmail?.address || '')
       setHistoryError('')
     } catch (err) {
       if (historySeq.current !== seq) return
       setHistory({ subject: String(id), invoices: [], company: null })
       setHistoryError(err.response?.data?.error || 'No se pudo cargar el historial de facturas')
+    }
+  }
+
+  // Where this client's invoices are emailed. Blank goes back to its receipt
+  // address, which the field shows as its placeholder.
+  const saveClientEmail = async () => {
+    setClientEmailSaving(true)
+    setError('')
+    try {
+      const { data: res } = await invoicesAPI.setInvoiceEmail(Number(accountId), clientEmail.trim())
+      setHistory((h) => ({ ...h, invoiceEmail: res.invoiceEmail }))
+      setClientEmail(res.invoiceEmail?.address || '')
+      setNotice(res.invoiceEmail?.address
+        ? `Las facturas de esta cuenta se enviarán a ${res.invoiceEmail.address}.`
+        : `Sin correo propio: sus facturas irán a ${res.invoiceEmail?.fallback || 'su correo para recibos'}.`)
+    } catch (err) {
+      setError(err.response?.data?.error || 'No se pudo guardar el correo de facturas')
+    } finally {
+      setClientEmailSaving(false)
     }
   }
 
@@ -378,6 +405,8 @@ export default function Invoices() {
       const list = Array.isArray(data.profiles) ? data.profiles : []
       setCompanies(list)
       setIssuerExists(!!data.exists)
+      setEmailSender(data.emailSender ?? null)
+      setEmailSenders(Array.isArray(data.emailSenders) ? data.emailSenders : [])
       // Keep the company that was on screen if it still exists, else the default.
       const keep = list.find((c) => c.id === companyId) || list.find((c) => c.isDefault) || null
       setCompanyId(keep ? keep.id : null)
@@ -665,6 +694,42 @@ export default function Invoices() {
     }
   }
 
+  // Email the OPEN invoice: to the client (to = null) or, as a test, only to
+  // the address typed. Same contract as regenerateOpenInvoice above: resolves to
+  // a note, throws an Error with the server's Spanish message. The returned
+  // invoice replaces the open one, so «Enviada el …» shows at once.
+  const emailOpenInvoice = async (to) => {
+    if (!invoice) return undefined
+    try {
+      const { data: res } = await invoicesAPI.email(invoice.id, to || null)
+      if (res.invoice) setInvoice(res.invoice)
+      const sent = res.sent || {}
+      const copy = sent.cc && sent.cc.length ? `, con copia a ${sent.cc.join(', ')}` : ''
+      const from = sent.from ? ` desde ${sent.from}` : ''
+      const logo = sent.logoMissing ? ' El PDF salió sin el logo: no se pudo descargar la imagen.' : ''
+      return sent.test
+        ? `Prueba enviada a ${sent.to}${from}.${logo}`
+        : `Factura enviada a ${sent.to}${copy}${from}.${logo}`
+    } catch (err) {
+      throw new Error(err.response?.data?.error || 'No se pudo enviar la factura')
+    }
+  }
+
+  // Open the PDF the email attaches, in a new tab, to check it before sending.
+  const viewEmailPdf = async () => {
+    if (!invoice) return
+    const tab = window.open('', '_blank')
+    try {
+      const { data } = await invoicesAPI.pdf(invoice.id)
+      const url = URL.createObjectURL(new Blob([data], { type: 'application/pdf' }))
+      if (tab) tab.location.href = url
+      else window.location.href = url
+    } catch {
+      if (tab) tab.close()
+      throw new Error('No se pudo generar el PDF del correo')
+    }
+  }
+
   // Answers "how much has this account paid, and how much of it was tax"
   // without the reader adding up a column.
   //
@@ -811,6 +876,34 @@ export default function Invoices() {
                   </select>
                   <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
                     Sus próximas facturas, automáticas y a mano, salen con esta empresa. Las ya emitidas no cambian.
+                  </p>
+                </div>
+              )}
+
+              {canConfigureIssuer && history.company?.effectiveProfileId != null && history.invoiceEmail && (
+                <div className="max-w-md">
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Correo para las facturas de {subjectName}</label>
+                  <div className="flex gap-2">
+                    <input
+                      type="email"
+                      value={clientEmail}
+                      onChange={(e) => setClientEmail(e.target.value)}
+                      placeholder={history.invoiceEmail.fallback || 'contabilidad@cliente.com'}
+                      className="flex-1 px-3 py-2 bg-white dark:bg-dark-card border border-gray-200 dark:border-dark-border rounded-lg text-gray-900 dark:text-white text-sm"
+                    />
+                    <button
+                      onClick={saveClientEmail}
+                      disabled={clientEmailSaving || clientEmail.trim() === (history.invoiceEmail.address || '')}
+                      className="px-3 py-2 text-sm bg-primary-600 text-white rounded-lg hover:bg-primary-700 disabled:opacity-50"
+                    >
+                      {clientEmailSaving ? 'Guardando…' : 'Guardar'}
+                    </button>
+                  </div>
+                  <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    A donde se le envían sus facturas por correo.
+                    {history.invoiceEmail.address
+                      ? ' Déjalo vacío para volver a su correo para recibos.'
+                      : <> Vacío: van a su correo para recibos{history.invoiceEmail.fallback ? <>, <strong>{history.invoiceEmail.fallback}</strong></> : null}.</>}
                   </p>
                 </div>
               )}
@@ -1121,7 +1214,7 @@ export default function Invoices() {
             <span>
               <span className="block text-sm font-semibold text-gray-900 dark:text-white">Datos de facturación</span>
               <span className="block text-xs text-gray-500 dark:text-gray-400">
-                Tus empresas emisoras: su impuesto, su numeración y los datos que se imprimen en sus facturas.
+                Tus empresas emisoras: si facturan y envían cada pago solas, su impuesto, su numeración y los datos que se imprimen.
               </span>
               {canManage && !viewingOwn && (
                 <span className="block text-xs text-gray-500 dark:text-gray-400 mt-1">
@@ -1189,10 +1282,10 @@ export default function Invoices() {
                     onChange={(patch) => setIssuerForm(f => ({ ...f, ...patch }))}
                     profileExists={issuerExists}
                     taxHelp={<>
-                      Apagado no cambia nada: no se emite ninguna factura. Encendido, cada pago confirmado de
-                      <strong> todas las cuentas que dependen de ti</strong> genera una factura con tu numeración, y esa
-                      factura muestra el impuesto como línea aparte. <strong>Por sí solo no le cobra nada extra a
-                      nadie</strong>: eso es la casilla siguiente. No hay forma de activarlo para unos clientes y no para otros.
+                      Encendido, las facturas de <strong>todas las cuentas que dependen de ti</strong> muestran el
+                      impuesto como línea aparte; apagado, salen sin impuesto. No decide si se generan: eso es la
+                      casilla de arriba. <strong>Por sí solo no le cobra nada extra a nadie</strong>: eso es la casilla
+                      siguiente. No hay forma de activarlo para unos clientes y no para otros.
                     </>}
                     chargeHelp={<>
                       Encendido, el impuesto se suma por encima de cada cargo a <strong>todas las cuentas que dependen
@@ -1200,6 +1293,8 @@ export default function Invoices() {
                       Apagado, cada cuenta paga exactamente el monto que pide.
                     </>}
                     notConfiguredNote="Todavía no tienes perfil de facturación: lo que ves son los valores por defecto y se crean al guardar."
+                    emailSender={emailSender}
+                    emailSenders={emailSenders}
                   />
 
                   {/* The server's refusals, in the panel that caused them. */}
@@ -1242,7 +1337,7 @@ export default function Invoices() {
         <div className="bg-white dark:bg-dark-card rounded-xl border border-gray-200 dark:border-dark-border p-8 text-center">
           <p className="text-sm text-gray-700 dark:text-gray-300">{subjectPhrase} no emite facturas.</p>
           <p className="text-sm text-gray-500 dark:text-gray-400 mt-2">
-            {!canManage || !viewingOwn ? 'Sus pagos' : 'Tus pagos'} no se facturan con impuesto, así que no hay
+            {!canManage || !viewingOwn ? 'Sus pagos' : 'Tus pagos'} no se facturan automáticamente, así que no hay
             documentos que mostrar aquí.
             {viewingOwn && ' Tu consumo y tus períodos siguen estando en «Períodos y reportes».'}
           </p>
@@ -1253,8 +1348,8 @@ export default function Invoices() {
               somebody else's account is on screen. */}
           {canConfigureIssuer && (
             <p className="text-sm text-gray-500 dark:text-gray-400 mt-2">
-              Si eres tú quien {viewingOwn ? 'factura a tus clientes' : `factura a ${subjectName}`}, enciende el
-              impuesto en <strong>«Datos de facturación»</strong> arriba.
+              Si eres tú quien {viewingOwn ? 'factura a tus clientes' : `factura a ${subjectName}`}, enciende
+              <strong> «Generar factura automática con cada pago»</strong> en <strong>«Datos de facturación»</strong> arriba.
             </p>
           )}
         </div>
@@ -1442,6 +1537,8 @@ export default function Invoices() {
           invoice={invoice}
           onClose={() => setInvoice(null)}
           onRegenerate={canRegenerate ? regenerateOpenInvoice : undefined}
+          onSendEmail={canRegenerate ? emailOpenInvoice : undefined}
+          onViewEmailPdf={canRegenerate ? viewEmailPdf : undefined}
         />
       )}
     </div>
