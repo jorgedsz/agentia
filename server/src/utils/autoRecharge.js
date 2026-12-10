@@ -84,10 +84,18 @@ async function recordAutoRechargeFailure(prisma, userId, reasonSource) {
     const reason = extractDeclineReason(reasonSource);
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      select: { autoRechargeFailCount: true },
+      select: {
+        autoRechargeFailCount: true, autoRechargeEnabled: true,
+        email: true, name: true, companyName: true, vapiCredits: true,
+      },
     });
     const fails = (user?.autoRechargeFailCount || 0) + 1;
     const disabled = fails >= AUTO_RECHARGE_MAX_FAILS;
+    // The failure that completes the streak raises the alarm, once: later
+    // declines don't open more tickets, and a good charge resets the count.
+    // Counted on the streak, not on the switch, so accounts billed by cut
+    // (which charge with the switch off) are covered too.
+    const alarm = fails === AUTO_RECHARGE_MAX_FAILS;
 
     await prisma.user.update({
       where: { id: userId },
@@ -103,7 +111,13 @@ async function recordAutoRechargeFailure(prisma, userId, reasonSource) {
       `[Auto-Recharge] Charge failed for user ${userId} (fail ${fails}/${AUTO_RECHARGE_MAX_FAILS})` +
       `${disabled ? ' — AUTO-RECHARGE DISABLED' : ''}: ${reason}`
     );
-    return { fails, disabled, reason };
+    if (alarm) {
+      // Fire-and-forget: the monitor never holds up (or breaks) the charge flow.
+      require('../services/monitorAvisos')
+        .autoRechargeFailing({ user: { id: userId, ...user }, fails, reason, switchedOff: !!user?.autoRechargeEnabled })
+        .catch(() => {});
+    }
+    return { fails, disabled, alarm, reason };
   } catch (e) {
     console.error('[Auto-Recharge] Failed to record failure:', e.message);
     return { fails: 0, disabled: false, reason: null };
