@@ -90,6 +90,10 @@ model User {
   //                          with them off-platform.
   //   "own_whop"           — LEGACY (Whop removed 2026-11); read as "platform".
   billingMode                 String                @default("platform") // platform | own_stripe | manual (legacy: own_whop)
+  // Only read with "own_stripe": also offer AZUL (Nebo AI's own merchant) next to
+  // the partner's Stripe when someone pays by hand. Stripe stays the first option
+  // and the only one with a saved card, so automatic charges never change.
+  acceptsAzul                 Boolean               @default(false)
   // ── LEGACY, unused (Whop removed 2026-11; kept for history, no migration) ──
   whopApiKey                  String? // LEGACY: encrypted partner Whop API key
   whopCompanyId               String? // LEGACY: partner's Whop company id (biz_xxx)

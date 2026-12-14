@@ -1,5 +1,5 @@
 const { AUTO_RECHARGE_MAX_FAILS, extractDeclineReason } = require('../utils/autoRecharge');
-const { getEffectiveBilling, isSelfServiceMode, cardProviderFor } = require('../utils/billingMode');
+const { getEffectiveBilling, isSelfServiceMode, cardProviderFor, paymentOptionsFor } = require('../utils/billingMode');
 const { savedCardId, cardColumn } = require('../utils/savedCard');
 const azulPagos = require('../services/azulPagos');
 const { getStripeConfigForUser } = require('../utils/stripeConfig');
@@ -801,6 +801,7 @@ const purchaseCredits = async (req, res) => {
     const result = await createCreditCheckout(req.prisma, req.user.id, amount, {
       successUrl: `${base}/dashboard?checkout=success`,
       cancelUrl: `${base}/dashboard?checkout=cancelled`,
+      provider: req.body?.provider,
     });
     res.json(result);
   } catch (error) {
@@ -1349,6 +1350,9 @@ const getAutoRecharge = async (req, res) => {
       hasBackupCard: !!savedCardId(user, provider, 'backup'),
       ...(await cardsOnFile(req.prisma, user, { mode: billing.mode, provider })),
       provider,
+      // How a purchase can be paid; more than one when the partner's Stripe and
+      // AZUL are both accepted. `provider` above stays the saved card's.
+      paymentOptions: paymentOptionsFor(billing),
       // AZUL keeps a card only from a purchase, so "add a card" is Stripe-only.
       cardSetupSupported: provider === 'stripe',
       // Surface the last decline so the customer knows why the card failed

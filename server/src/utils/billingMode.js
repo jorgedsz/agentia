@@ -11,7 +11,7 @@
 const crypto = require('crypto');
 
 const PARTNER_SELECT = {
-  id: true, role: true, whitelabelId: true, agencyId: true, billingMode: true,
+  id: true, role: true, whitelabelId: true, agencyId: true, billingMode: true, acceptsAzul: true,
   stripeSecretKey: true, stripePublishableKey: true, stripeWebhookSecret: true,
   stripeWebhookToken: true,
 };
@@ -94,6 +94,22 @@ function cardProviderFor(mode, azul = require('../services/azulPagos').cliente()
 }
 
 /**
+ * Every way an account may pay a checkout, the default one first. Same as
+ * cardProviderFor, plus AZUL next to Stripe when the partner that collects
+ * through its own Stripe also accepts it (`acceptsAzul`). What AZUL collects
+ * lands in Nebo AI's merchant, not in the partner's Stripe, which is why it is
+ * the OWNER's switch. Saved cards and automatic charges keep following
+ * cardProviderFor alone. `billing` is what getEffectiveBilling returns.
+ * Returns ['stripe'] | ['stripe', 'azul'] | ['azul'] | [].
+ */
+function paymentOptionsFor(billing, azul = require('../services/azulPagos').cliente()) {
+  const main = cardProviderFor(billing?.mode, azul);
+  if (!main) return [];
+  if (main === 'stripe' && billing.partner?.acceptsAzul && azul.habilitado) return ['stripe', 'azul'];
+  return [main];
+}
+
+/**
  * Whether an account can pay by card on its own (buy credits, save a card,
  * auto-recharge): only when its billing mode has a card processor.
  */
@@ -110,6 +126,7 @@ module.exports = {
   getAncestorPartners,
   getEffectiveBilling,
   cardProviderFor,
+  paymentOptionsFor,
   isSelfServiceMode,
   generateWebhookToken,
 };

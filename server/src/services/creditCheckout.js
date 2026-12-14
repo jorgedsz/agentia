@@ -6,9 +6,10 @@
 // the partner that governs the account, or through AZUL (pagos-azul, Nebo AI's own
 // merchant) for platform accounts — so the logic lives here and each caller only
 // supplies its own return URLs. Manual accounts have no self-service card
-// payment: whoever manages them tops the balance up by hand.
+// payment: whoever manages them tops the balance up by hand. A Stripe partner may
+// also accept AZUL; the buyer then picks one for each payment.
 
-const { getAncestorPartners, getEffectiveBilling, cardProviderFor } = require('../utils/billingMode');
+const { getAncestorPartners, getEffectiveBilling, cardProviderFor, paymentOptionsFor } = require('../utils/billingMode');
 const { savedCardId } = require('../utils/savedCard');
 const azulPagos = require('./azulPagos');
 const { getStripeConfigForUser } = require('../utils/stripeConfig');
@@ -143,8 +144,11 @@ async function nextPeriodFor(prisma, userId) {
  * `amount` IN is the balance the client asked for, and is what reaches the
  * balance. A partner that collects a tax charges it on top, so the card may pay
  * more than `amount` - see utils/taxes.js.
+ *
+ * `provider` ('stripe' | 'azul') is the buyer's choice when the account offers
+ * both; left out, the account's main processor is used.
  */
-async function createCreditCheckout(prisma, userId, amount, { successUrl, cancelUrl, azul = azulPagos.cliente() }) {
+async function createCreditCheckout(prisma, userId, amount, { successUrl, cancelUrl, provider: chosen, azul = azulPagos.cliente() }) {
   const blocked = await manualTopUpBlocker(prisma, userId);
   if (blocked) throw new CheckoutError(blocked, 409);
 
@@ -173,10 +177,19 @@ async function createCreditCheckout(prisma, userId, amount, { successUrl, cancel
   };
 
   // Platform accounts pay on AZUL's payment page (through pagos-azul).
-  const { mode } = await getEffectiveBilling(prisma, userId).catch(() => ({ mode: 'platform' }));
-  const provider = cardProviderFor(mode, azul);
-  if (provider === null) throw new CheckoutError(MANUAL_BILLING_MSG, 403);
-  if (provider === 'azul') return createAzulCheckout(prisma, userId, charge, breakdown, { successUrl, azul });
+  const billing = await getEffectiveBilling(prisma, userId).catch(() => ({ mode: 'platform' }));
+  const options = paymentOptionsFor(billing, azul);
+  if (options.length === 0) throw new CheckoutError(MANUAL_BILLING_MSG, 403);
+  if (chosen && !options.includes(chosen)) {
+    throw new CheckoutError('Esa forma de pago no está disponible para esta cuenta.');
+  }
+  const provider = chosen || options[0];
+  if (provider === 'azul') {
+    // The card is kept only where AZUL is the account's processor: under a Stripe
+    // partner nothing would ever charge it, so the buyer is not asked to leave it.
+    const saveCard = cardProviderFor(billing.mode, azul) === 'azul';
+    return createAzulCheckout(prisma, userId, charge, breakdown, { successUrl, azul, saveCard });
+  }
 
   // Accounts under a partner billing through Stripe check out in that partner's
   // Stripe account.
@@ -246,10 +259,10 @@ async function createCreditCheckout(prisma, userId, amount, { successUrl, cancel
 /**
  * The AZUL branch of createCreditCheckout: a USD order in pagos-azul (which charges
  * the RD$ equivalent at the Central Bank's selling rate) paid on AZUL's payment
- * page. The card is always kept: AZUL has no card-only checkout, so the first
- * purchase is how an account gets a saved card. The webhook settles it.
+ * page. With `saveCard` the card is kept: AZUL has no card-only checkout, so the
+ * first purchase is how an account gets a saved card. The webhook settles it.
  */
-async function createAzulCheckout(prisma, userId, charge, breakdown, { successUrl, azul }) {
+async function createAzulCheckout(prisma, userId, charge, breakdown, { successUrl, azul, saveCard }) {
   const period = await nextPeriodFor(prisma, userId);
   const purchase = await prisma.creditPurchase.create({
     data: {
@@ -275,7 +288,7 @@ async function createAzulCheckout(prisma, userId, charge, breakdown, { successUr
       cliente: `u${userId}`,
       referencia: `NEBO-${purchase.id}`,
       descripcion: `${creditsLabel('manual')} ($${charge.subtotal})`,
-      guardarTarjeta: true,
+      guardarTarjeta: saveCard,
       retorno: retorno.toString(),
     });
   } catch (err) {

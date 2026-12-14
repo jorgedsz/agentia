@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useParams, useSearchParams } from 'react-router-dom'
 import { payAPI } from '../../services/api'
 import ChargeBreakdown, { useChargeQuote } from '../Dashboard/ChargeBreakdown'
+import PaymentMethodPicker from '../Dashboard/PaymentMethodPicker'
 import { cardLabel } from '../../utils/cardLabel'
 
 // Public, per-client payment page. Opened directly from a link or embedded in
@@ -17,6 +18,7 @@ export default function PaymentPortalPage() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [working, setWorking] = useState('')
+  const [payWith, setPayWith] = useState('') // '' = the account's first option
 
   // What the card will really be charged. The amount is never typed here — the
   // server always charges the whole outstanding balance — so this quotes that
@@ -116,7 +118,7 @@ export default function PaymentPortalPage() {
   const pay = async () => {
     setWorking('pay'); setError('')
     try {
-      const { data: res } = await payAPI.checkout(token)
+      const { data: res } = await payAPI.checkout(token, payWith || undefined)
       goTo(res.checkoutUrl || res.purchaseUrl)
     } catch (err) {
       setError(err.response?.data?.error || 'No pudimos iniciar el pago.')
@@ -197,6 +199,7 @@ export default function PaymentPortalPage() {
 
         {data.canPay ? (
           <>
+            <PaymentMethodPicker options={data.paymentOptions} value={payWith} onChange={setPayWith} disabled={working === 'pay'} />
             <button
               onClick={pay}
               disabled={working === 'pay'}
