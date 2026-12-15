@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useParams, useSearchParams } from 'react-router-dom'
 import { payAPI } from '../../services/api'
 import ChargeBreakdown, { useChargeQuote } from '../Dashboard/ChargeBreakdown'
+import PaymentMethodPicker from '../Dashboard/PaymentMethodPicker'
 
 // Everything about an account's money in one page, meant to be embedded in
 // someone else's site: what is owed and paying it, the balance, loading more,
@@ -29,6 +30,7 @@ export default function WalletPage() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [working, setWorking] = useState('')
+  const [payWith, setPayWith] = useState('') // '' = the account's first option
 
   const [topUpAmount, setTopUpAmount] = useState('')
   const [ask, setAsk] = useState({ slug: '', amount: '', description: '' })
@@ -117,7 +119,7 @@ export default function WalletPage() {
   const payOwed = async () => {
     setWorking('pay'); setError('')
     try {
-      const { data: res } = await payAPI.checkout(token)
+      const { data: res } = await payAPI.checkout(token, payWith || undefined)
       goTo(res.checkoutUrl || res.purchaseUrl)
     } catch (err) {
       setError(err.response?.data?.error || 'No pudimos iniciar el pago.')
@@ -128,7 +130,7 @@ export default function WalletPage() {
     e.preventDefault()
     setWorking('topup'); setError('')
     try {
-      const { data: res } = await payAPI.topUp(token, topUpAmount)
+      const { data: res } = await payAPI.topUp(token, topUpAmount, payWith || undefined)
       goTo(res.checkoutUrl || res.url)
     } catch (err) {
       setError(err.response?.data?.error || 'No pudimos iniciar la carga de saldo.')
@@ -208,6 +210,13 @@ export default function WalletPage() {
           <p className={`text-3xl font-bold ${data.balance < 0 ? 'text-red-600' : 'text-gray-900'}`}>
             {data.balance < 0 ? '-' : ''}{money(data.balance)}
           </p>
+
+          {/* One choice for both buttons: paying what is owed and loading credit */}
+          {data.canTopUp && data.paymentOptions?.length > 1 && (
+            <div className="mt-4">
+              <PaymentMethodPicker light options={data.paymentOptions} value={payWith} onChange={setPayWith} disabled={working === 'pay' || working === 'topup'} />
+            </div>
+          )}
 
           {data.outstanding > 0 ? (
             <div className="mt-4">

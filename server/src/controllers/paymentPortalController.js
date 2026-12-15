@@ -9,7 +9,7 @@
 const crypto = require('crypto');
 const bcrypt = require('bcrypt');
 const { createCreditCheckout, createCardSetupCheckout, confirmStripeCheckout, confirmAzulOrder, CheckoutError } = require('../services/creditCheckout');
-const { getEffectiveBilling, isSelfServiceMode, cardProviderFor } = require('../utils/billingMode');
+const { getEffectiveBilling, isSelfServiceMode, cardProviderFor, paymentOptionsFor } = require('../utils/billingMode');
 const { savedCardId } = require('../utils/savedCard');
 const { resolveCharge } = require('../utils/taxes');
 const { getAncestorPartners } = require('../utils/billingMode');
@@ -72,7 +72,8 @@ const getBilling = async (req, res) => {
     const user = await findByToken(req.prisma, req.params.token);
     if (!user) return res.status(404).json({ error: 'Payment page not found' });
 
-    const { mode } = await getEffectiveBilling(req.prisma, user.id).catch(() => ({ mode: 'platform' }));
+    const billing = await getEffectiveBilling(req.prisma, user.id).catch(() => ({ mode: 'platform' }));
+    const { mode } = billing;
     const provider = cardProviderFor(mode);
 
     // Branding comes from the partner above the account, so the page looks like
@@ -105,6 +106,7 @@ const getBilling = async (req, res) => {
       hasCard: !!savedCardId(user, provider),
       card: publicCard(await cardOnFile(req.prisma, user, { mode, provider })),
       provider,
+      paymentOptions: paymentOptionsFor(billing),
       // Only the full outstanding balance can be paid, so the emailed usage
       // report always accounts for exactly the amount charged. Nothing owed (or
       // less than the floor) means there is nothing to pay right now. Stripe and
@@ -165,7 +167,7 @@ const getPortalQuote = async (req, res) => {
 
 /**
  * Start a payment for the amount the client chose.
- * POST /api/pay/:token/checkout  Body: { amount }
+ * POST /api/pay/:token/checkout  Body: { provider? } ('stripe' | 'azul')
  */
 const startCheckout = async (req, res) => {
   try {
@@ -189,6 +191,7 @@ const startCheckout = async (req, res) => {
     const result = await createCreditCheckout(req.prisma, user.id, amount, {
       successUrl: `${back}?pago=ok`,
       cancelUrl: `${back}?pago=cancelado`,
+      provider: req.body?.provider,
     });
     res.json(result);
   } catch (error) {
@@ -353,7 +356,8 @@ const getWallet = async (req, res) => {
     const user = await findByToken(req.prisma, req.params.token);
     if (!user) return res.status(404).json({ error: 'Payment page not found' });
 
-    const { mode } = await getEffectiveBilling(req.prisma, user.id).catch(() => ({ mode: 'platform' }));
+    const billing = await getEffectiveBilling(req.prisma, user.id).catch(() => ({ mode: 'platform' }));
+    const { mode } = billing;
     const brand = await partnerBrandFor(req.prisma, user);
     const owed = user.vapiCredits < 0 ? round(-user.vapiCredits) : 0;
 
@@ -369,6 +373,7 @@ const getWallet = async (req, res) => {
       canPay: isSelfServiceMode(mode) && owed >= MIN_PAYMENT,
       // Loading credit by choice, as opposed to paying off what is owed.
       canTopUp: isSelfServiceMode(mode),
+      paymentOptions: paymentOptionsFor(billing),
       hasCard: !!savedCardId(user, cardProviderFor(mode)),
       // Approving from here is off unless the partner set a key for it.
       canApprove: !!user.budgetApprovalKey,
@@ -383,7 +388,7 @@ const getWallet = async (req, res) => {
 };
 
 /**
- * POST /api/pay/:token/top-up  Body: { amount }
+ * POST /api/pay/:token/top-up  Body: { amount, provider? } ('stripe' | 'azul')
  * Load credit for an amount the client chooses, as opposed to paying off the
  * whole outstanding balance.
  */
@@ -402,6 +407,7 @@ const startTopUp = async (req, res) => {
     const result = await createCreditCheckout(req.prisma, user.id, amount, {
       successUrl: `${back}?pago=ok`,
       cancelUrl: `${back}?pago=cancelado`,
+      provider: req.body?.provider,
     });
     // createCreditCheckout answers checkoutUrl; `url` is kept for older pages.
     res.json({ checkoutUrl: result.checkoutUrl, url: result.checkoutUrl, purchaseId: result.purchaseId, provider: result.provider });

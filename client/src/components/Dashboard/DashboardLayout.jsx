@@ -7,6 +7,7 @@ import { twilioAPI, creditsAPI, agentsAPI, chatbotsAPI, platformSettingsAPI, aut
 import ChatAssistant from './ChatAssistant'
 import NotificationToasts from './NotificationToasts'
 import ChargeBreakdown, { useChargeQuote } from './ChargeBreakdown'
+import PaymentMethodPicker from './PaymentMethodPicker'
 import { cardLabel } from '../../utils/cardLabel'
 import { DEFAULT_BRAND_NAME, DEFAULT_BRAND_SHORT_NAME, DEFAULT_BRAND_TAGLINE, DEFAULT_BRAND_LOGO } from '../../utils/hostBranding'
 import BrandLogo from '../BrandLogo'
@@ -184,6 +185,20 @@ export default function DashboardLayout() {
   const [openaiBalance, setOpenaiBalance] = useState(null)
   const [userCredits, setUserCredits] = useState(null)
   const [showCreditModal, setShowCreditModal] = useState(false)
+  // Back from AZUL's page (?compra=<purchase>&estado=aprobada|declinada|cancelada).
+  // Unlike Stripe, AZUL also sends the buyer back when the bank says no, so the
+  // outcome has to be said here. The credits themselves arrive by webhook.
+  const [azulReturn, setAzulReturn] = useState(() => {
+    const q = new URLSearchParams(window.location.search)
+    return q.get('compra') ? q.get('estado') : null
+  })
+  useEffect(() => {
+    if (!azulReturn) return
+    navigate(location.pathname, { replace: true }) // a reload must not repeat the message
+    if (azulReturn !== 'aprobada') return
+    const timer = setTimeout(() => fetchCredits(), 2500)
+    return () => clearTimeout(timer)
+  }, [])
   // Does this account bill with tax? It is the only thing the Facturas entry
   // needs, and GET /api/invoices already answers it, so the flag is read from
   // there instead of growing a second endpoint for one boolean.
@@ -740,6 +755,19 @@ export default function DashboardLayout() {
           </div>
         )}
 
+        {azulReturn && (
+          <div className={`px-6 py-3 flex items-center justify-between gap-3 text-sm font-medium ${azulReturn === 'aprobada'
+            ? 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300'
+            : 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300'}`}>
+            <span>
+              {azulReturn === 'aprobada' ? 'Pago aprobado por AZUL. Tu saldo se actualiza en unos segundos.'
+                : azulReturn === 'cancelada' ? 'Cancelaste el pago. No se hizo ningún cargo.'
+                  : 'El banco no aprobó el pago. Puedes intentarlo de nuevo.'}
+            </span>
+            <button onClick={() => setAzulReturn(null)} aria-label="Cerrar" className="px-2 text-lg leading-none">×</button>
+          </div>
+        )}
+
         {/* Page Content */}
         <Outlet />
       </div>
@@ -824,6 +852,7 @@ function AddCreditsModal({ setShowCreditModal, t, userRole, onCreditsUpdated }) 
   const [amount, setAmount] = useState(String(CREDIT_PRESETS[0]))
   const [loading, setLoading] = useState(true)
   const [buyLoading, setBuyLoading] = useState(false)
+  const [payWith, setPayWith] = useState('') // '' = the account's first option
   const [error, setError] = useState('')
   // Auto-recharge + saved card
   const [ar, setAr] = useState({ enabled: false, threshold: '', amount: '', hasCard: false, min: 1, max: 10000 })
@@ -857,6 +886,7 @@ function AddCreditsModal({ setShowCreditModal, t, userRole, onCreditsUpdated }) 
           // AZUL keeps a card only from a purchase: no "add card" button there.
           cardSetupSupported: data.cardSetupSupported !== false,
           provider: data.provider || null,
+          paymentOptions: data.paymentOptions || [],
           manualTopUpBlocked: data.manualTopUpBlocked || null,
           lastError: data.lastError || null,
           disabledByFailures: !!data.disabledByFailures,
@@ -883,9 +913,9 @@ function AddCreditsModal({ setShowCreditModal, t, userRole, onCreditsUpdated }) 
     setBuyLoading(true)
     setError('')
     try {
-      const { data } = await creditsAPI.purchase(num)
-      // Stripe returns a hosted checkout URL: leave the app and come back through
-      // the ?checkout=success redirect.
+      const { data } = await creditsAPI.purchase(num, payWith || undefined)
+      // Stripe and AZUL both return a hosted page: leave the app and come back
+      // through the ?checkout=success redirect.
       if (data.checkoutUrl) {
         window.location.href = data.checkoutUrl
       }
@@ -1073,6 +1103,7 @@ function AddCreditsModal({ setShowCreditModal, t, userRole, onCreditsUpdated }) 
                   {ar.manualTopUpBlocked}
                 </div>
               )}
+              <PaymentMethodPicker options={ar.paymentOptions} value={payWith} onChange={setPayWith} disabled={buyLoading} />
               {/* Buy (hosted checkout) + Recharge now (saved card) — both use the amount above */}
               <div className={`flex gap-2 ${ar.hasCard ? '' : ''}`}>
                 <button
@@ -1086,7 +1117,8 @@ function AddCreditsModal({ setShowCreditModal, t, userRole, onCreditsUpdated }) 
                     <>{t('credits.buyCredits') || 'Buy Credits'}</>
                   )}
                 </button>
-                {ar.hasCard && (
+                {/* The saved card is Stripe's: no one-click charge once AZUL is chosen */}
+                {ar.hasCard && !(payWith === 'azul' && ar.provider !== 'azul') && (
                   <button
                     onClick={requestRecharge}
                     disabled={rechargeLoading || quoting || !amount || !!ar.manualTopUpBlocked}

@@ -203,7 +203,8 @@ export const creditsAPI = {
   list: () => api.get('/credits'),
   get: (userId) => api.get(`/credits/${userId}`),
   update: (userId, data) => api.post(`/credits/${userId}`, data),
-  purchase: (amount) => api.post('/credits/purchase', { amount }),
+  // `provider` ('stripe' | 'azul') only matters when the account offers both.
+  purchase: (amount, provider) => api.post('/credits/purchase', { amount, provider }),
   // What an amount will really cost: the subtotal asked for, the governing
   // partner's tax on top, and the total the card pays. Quotes the caller's own
   // account; `forUserId` quotes another one instead, which only the OWNER or a
@@ -683,7 +684,7 @@ export const payAPI = {
   // is logged in here.
   quote: (token, amount) => portalAxios.get(`/pay/${token}/quote`, { params: { amount } }),
   // No amount: the server charges the whole outstanding balance.
-  checkout: (token) => portalAxios.post(`/pay/${token}/checkout`),
+  checkout: (token, provider) => portalAxios.post(`/pay/${token}/checkout`, { provider }),
   saveCard: (token) => portalAxios.post(`/pay/${token}/save-card`),
   // Stripe returns a sessionId; AZUL returns the NEBO purchase id (`compra`).
   confirm: (token, sessionId, purchaseId) => portalAxios.post(`/pay/${token}/confirm`, { sessionId, purchaseId }),
@@ -697,7 +698,7 @@ export const payAPI = {
   // The wallet: the same token, showing what is owed, the balance, a top-up,
   // the budgets and the money asked for them.
   getWallet: (token) => portalAxios.get(`/pay/${token}/wallet`),
-  topUp: (token, amount) => portalAxios.post(`/pay/${token}/top-up`, { amount }),
+  topUp: (token, amount, provider) => portalAxios.post(`/pay/${token}/top-up`, { amount, provider }),
   requestBudget: (token, data) => portalAxios.post(`/pay/${token}/requests`, data),
   approveRequest: (token, id, data) => portalAxios.post(`/pay/${token}/requests/${id}/approve`, data),
 }

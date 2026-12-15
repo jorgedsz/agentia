@@ -1,4 +1,5 @@
 const stripeService = require('../services/stripeService');
+const azulPagos = require('../services/azulPagos');
 const { encrypt } = require('../utils/encryption');
 const { generateWebhookToken } = require('../utils/billingMode');
 const { getPartnerByStripeWebhookToken } = require('../utils/stripeConfig');
@@ -41,7 +42,7 @@ const getPartnerStripeConfig = async (req, res) => {
     const partner = await req.prisma.user.findUnique({
       where: { id: userId },
       select: {
-        id: true, role: true, name: true, email: true, billingMode: true, allowNegativeBalance: true,
+        id: true, role: true, name: true, email: true, billingMode: true, allowNegativeBalance: true, acceptsAzul: true,
         stripeSecretKey: true, stripePublishableKey: true,
         stripeWebhookSecret: true, stripeWebhookToken: true,
       },
@@ -54,6 +55,8 @@ const getPartnerStripeConfig = async (req, res) => {
       isPartner: partner.role === 'WHITELABEL' || partner.role === 'AGENCY',
       billingMode: displayBillingMode(partner.billingMode),
       allowNegativeBalance: !!partner.allowNegativeBalance,
+      acceptsAzul: !!partner.acceptsAzul,
+      azulAvailable: azulPagos.cliente().habilitado,
       publishableKey: partner.stripePublishableKey || '',
       hasSecretKey: !!partner.stripeSecretKey,
       hasWebhookSecret: !!partner.stripeWebhookSecret,
@@ -68,7 +71,7 @@ const getPartnerStripeConfig = async (req, res) => {
 };
 
 // PUT /api/stripe/partner/:userId/config
-// Body: { secretKey?, publishableKey?, webhookSecret?, billingMode?, allowNegativeBalance?, clear? }
+// Body: { secretKey?, publishableKey?, webhookSecret?, billingMode?, allowNegativeBalance?, acceptsAzul?, clear? }
 // Omitted/empty secrets keep the stored value; `clear: true` wipes the config and
 // sends the partner back to platform billing.
 const setPartnerStripeConfig = async (req, res) => {
@@ -87,7 +90,7 @@ const setPartnerStripeConfig = async (req, res) => {
       await req.prisma.user.update({
         where: { id: userId },
         data: {
-          billingMode: 'platform',
+          billingMode: 'platform', acceptsAzul: false,
           stripeSecretKey: null, stripePublishableKey: null,
           stripeWebhookSecret: null, stripeWebhookToken: null,
         },
@@ -95,11 +98,14 @@ const setPartnerStripeConfig = async (req, res) => {
       return res.json({ cleared: true });
     }
 
-    const { secretKey, publishableKey, webhookSecret, billingMode, allowNegativeBalance } = req.body || {};
+    const { secretKey, publishableKey, webhookSecret, billingMode, allowNegativeBalance, acceptsAzul } = req.body || {};
     const data = {};
 
     // Let all accounts below this partner keep calling/messaging at a negative balance
     if (typeof allowNegativeBalance === 'boolean') data.allowNegativeBalance = allowNegativeBalance;
+
+    // Offer AZUL next to the partner's Stripe (see utils/billingMode.paymentOptionsFor)
+    if (typeof acceptsAzul === 'boolean') data.acceptsAzul = acceptsAzul;
 
     if (secretKey && secretKey.trim()) {
       const key = secretKey.trim();
@@ -136,7 +142,7 @@ const setPartnerStripeConfig = async (req, res) => {
       where: { id: userId },
       data,
       select: {
-        billingMode: true, allowNegativeBalance: true, stripeSecretKey: true, stripePublishableKey: true,
+        billingMode: true, allowNegativeBalance: true, acceptsAzul: true, stripeSecretKey: true, stripePublishableKey: true,
         stripeWebhookSecret: true, stripeWebhookToken: true,
       },
     });
@@ -144,6 +150,8 @@ const setPartnerStripeConfig = async (req, res) => {
     res.json({
       billingMode: displayBillingMode(updated.billingMode),
       allowNegativeBalance: !!updated.allowNegativeBalance,
+      acceptsAzul: !!updated.acceptsAzul,
+      azulAvailable: azulPagos.cliente().habilitado,
       publishableKey: updated.stripePublishableKey || '',
       hasSecretKey: !!updated.stripeSecretKey,
       hasWebhookSecret: !!updated.stripeWebhookSecret,

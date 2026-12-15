@@ -90,7 +90,7 @@ export default function AccountManagement() {
   // allowance and, for billingMode 'own_stripe', the partner's own Stripe —
   // which applies to the partner's WHOLE subtree, agencies included.
   const [modeTarget, setModeTarget] = useState(null)
-  const [modeForm, setModeForm] = useState({ billingMode: 'platform', allowNegativeBalance: false })
+  const [modeForm, setModeForm] = useState({ billingMode: 'platform', allowNegativeBalance: false, acceptsAzul: false })
   const [modeSaving, setModeSaving] = useState(false)
   const [modeMsg, setModeMsg] = useState('')
   const [stripeForm, setStripeForm] = useState({ secretKey: '', publishableKey: '', webhookSecret: '' })
@@ -109,7 +109,7 @@ export default function AccountManagement() {
 
   const openBillingModeModal = async (account) => {
     setModeTarget(account)
-    setModeForm({ billingMode: 'platform', allowNegativeBalance: false })
+    setModeForm({ billingMode: 'platform', allowNegativeBalance: false, acceptsAzul: false })
     setModeMsg('')
     setStripeForm({ secretKey: '', publishableKey: '', webhookSecret: '' })
     setStripeStatus(null)
@@ -118,7 +118,7 @@ export default function AccountManagement() {
     try {
       const { data } = await stripeAPI.getPartnerConfig(account.id)
       setStripeStatus(data)
-      setModeForm({ billingMode: data.billingMode || 'platform', allowNegativeBalance: !!data.allowNegativeBalance })
+      setModeForm({ billingMode: data.billingMode || 'platform', allowNegativeBalance: !!data.allowNegativeBalance, acceptsAzul: !!data.acceptsAzul })
       setStripeForm(f => ({ ...f, publishableKey: data.publishableKey || '' }))
     } catch {
       setModeMsg('No se pudo cargar la configuración.')
@@ -147,13 +147,14 @@ export default function AccountManagement() {
       const { data } = await stripeAPI.setPartnerConfig(modeTarget.id, {
         billingMode: modeForm.billingMode,
         allowNegativeBalance: !!modeForm.allowNegativeBalance,
+        acceptsAzul: !!modeForm.acceptsAzul,
         secretKey: stripeForm.secretKey,         // blank keeps existing
         publishableKey: stripeForm.publishableKey,
         webhookSecret: stripeForm.webhookSecret, // blank keeps existing
       })
       setStripeStatus(data)
       setStripeForm(f => ({ ...f, secretKey: '', webhookSecret: '' }))
-      setModeForm({ billingMode: data.billingMode || modeForm.billingMode, allowNegativeBalance: !!data.allowNegativeBalance })
+      setModeForm({ billingMode: data.billingMode || modeForm.billingMode, allowNegativeBalance: !!data.allowNegativeBalance, acceptsAzul: !!data.acceptsAzul })
       if (modeForm.billingMode === 'own_stripe') {
         // The invoicing profile lives behind its own endpoint, which validates
         // the tax rate and refuses to move the numbering sequence backwards once
@@ -1842,6 +1843,27 @@ export default function AccountManagement() {
               {/* Stripe credentials — only for own_stripe */}
               {modeForm.billingMode === 'own_stripe' && (
                 <div className="space-y-4 border-t border-gray-100 dark:border-dark-border pt-4">
+                  {/* AZUL next to Stripe: one more way to pay, nothing replaced */}
+                  <label className={`flex gap-2 p-3 rounded-xl border border-gray-200 dark:border-dark-border ${stripeStatus?.azulAvailable ? 'cursor-pointer hover:bg-gray-50 dark:hover:bg-dark-hover' : 'opacity-60'}`}>
+                    <input
+                      type="checkbox"
+                      checked={!!modeForm.acceptsAzul}
+                      disabled={!stripeStatus?.azulAvailable}
+                      onChange={(e) => setModeForm(f => ({ ...f, acceptsAzul: e.target.checked }))}
+                      className="mt-0.5 text-primary-600 focus:ring-primary-500"
+                    />
+                    <div>
+                      <span className="text-sm font-medium text-gray-900 dark:text-white">Aceptar también AZUL</span>
+                      <p className="text-xs text-gray-500 dark:text-gray-400">
+                        Sus clientes eligen entre Stripe y AZUL cada vez que pagan. Lo que se cobra por AZUL entra en pesos a la cuenta
+                        de <strong>Nebo AI</strong>, no al Stripe del partner. La recarga automática y las tarjetas guardadas siguen en Stripe.
+                      </p>
+                      {!stripeStatus?.azulAvailable && (
+                        <p className="text-xs text-amber-700 dark:text-amber-400 mt-1">AZUL no está configurado en este servidor.</p>
+                      )}
+                    </div>
+                  </label>
+
                   <div className={`px-3 py-2 rounded-lg text-xs font-medium ${stripeStatus?.configured ? 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400' : 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400'}`}>
                     {stripeStatus?.configured
                       ? '✓ Stripe del partner configurado — los cobros van a su cuenta'
