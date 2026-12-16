@@ -11,6 +11,8 @@ router.get('/', controller.listMine);
 // Literal path first, or '/:id' swallows it and "by-purchase" is parsed as an
 // invoice id.
 router.get('/by-purchase/:purchaseId', controller.getByPurchase);
+// The AZUL voucher of that payment (pagos-azul keeps it; AZUL does not).
+router.get('/by-purchase/:purchaseId/voucher', controller.getVoucher);
 
 // Raise one BY HAND, for a typed amount and no payment at all. A literal
 // path, and POSTed before '/:id/regenerate' is declared for the same reason

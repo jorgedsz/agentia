@@ -160,6 +160,9 @@ function presentPayment(purchase, billsWithTax = false) {
     taxRate: purchase.taxRate || 0,
     taxAmount,
     invoiceExpected: !!billsWithTax,
+    // 'azul' when the card was charged through AZUL: its voucher is kept by
+    // pagos-azul (AZUL does not keep it) and opened with getVoucher.
+    processor: purchase.processor || null,
     invoice: purchase.invoice
       ? {
         id: purchase.invoice.id,
@@ -259,6 +262,8 @@ const listMine = async (req, res) => {
         billingPeriodId: true,
         periodStart: true,
         periodEnd: true,
+        // AZUL payments get a «Voucher» button (see getVoucher).
+        processor: true,
         // Just enough to label and link the document; the document itself is
         // one more call, to GET /api/invoices/:id.
         invoice: { select: { id: true, number: true, total: true, issuedAt: true } },
@@ -322,6 +327,59 @@ const getByPurchase = async (req, res) => {
     res.status(500).json({ error: 'No se pudo cargar la factura' });
   }
 };
+
+/**
+ * «Ver voucher» of a payment made through AZUL.
+ *
+ * AZUL does NOT keep the voucher of our e-commerce sales - its portal says the
+ * merchant keeps it - so pagos-azul stores one for every approved or declined
+ * card result and hands back a link to it (`urlVoucher`). This asks pagos-azul
+ * for that link each time; nothing is stored here, so payments made before the
+ * vouchers existed get theirs too once pagos-azul has rebuilt them.
+ *
+ * Same read rule as the payment's invoice (canReadAccount). Stripe payments
+ * have no AZUL voucher: 404, an expected answer the page does not offer.
+ *
+ * GET /api/invoices/by-purchase/:purchaseId/voucher  ->  { url }
+ */
+function makeGetVoucher({ azul = () => require('../services/azulPagos').cliente() } = {}) {
+  return async function getVoucher(req, res) {
+    try {
+      const purchaseId = parseInt(req.params.purchaseId);
+      if (!Number.isFinite(purchaseId)) return res.status(400).json({ error: 'Pago no válido.' });
+
+      const purchase = await req.prisma.creditPurchase.findUnique({
+        where: { id: purchaseId },
+        select: { id: true, userId: true, processor: true, azulOrdenId: true },
+      });
+      if (!purchase) return res.status(404).json({ error: 'Pago no encontrado.' });
+      if (!(await canReadAccount(req.prisma, req.user, purchase.userId))) {
+        return res.status(403).json({ error: 'No puedes ver los pagos de esta cuenta.' });
+      }
+      if (purchase.processor !== 'azul' || !purchase.azulOrdenId) {
+        return res.status(404).json({ error: 'Este pago no se hizo con AZUL, así que no tiene voucher.' });
+      }
+
+      let orden;
+      try {
+        orden = await azul().obtenerOrden(purchase.azulOrdenId);
+      } catch (err) {
+        console.error('[AZUL voucher]', err.message);
+        return res.status(502).json({ error: 'No se pudo pedir el voucher al servicio de pagos. Intenta de nuevo en unos minutos.' });
+      }
+      // Only an https link is passed on: the page puts it behind a button.
+      const url = typeof orden?.urlVoucher === 'string' && orden.urlVoucher.length <= 400 && /^https:\/\/[^\s"'<>]+$/.test(orden.urlVoucher)
+        ? orden.urlVoucher
+        : null;
+      if (!url) return res.status(404).json({ error: 'Este pago todavía no tiene voucher.' });
+      res.json({ url });
+    } catch (error) {
+      console.error('Error reading the voucher of a payment:', error.message);
+      res.status(500).json({ error: 'No se pudo cargar el voucher' });
+    }
+  };
+}
+const getVoucher = makeGetVoucher();
 
 /**
  * One invoice, with everything the document needs.
@@ -892,6 +950,8 @@ module.exports = {
   presentPayment,
   getOne,
   getByPurchase,
+  getVoucher,
+  makeGetVoucher,
   regenerate,
   getPdf,
   sendByEmail,

@@ -253,6 +253,9 @@ export const invoicesAPI = {
   // it. Answers 409 when the payment is not completed yet and 404 when the
   // account does not bill with tax — both expected answers, not errors.
   forPurchase: (purchaseId) => api.get(`/invoices/by-purchase/${purchaseId}`),
+  // `{ url }` of the voucher pagos-azul keeps for a payment made through AZUL
+  // (AZUL does not keep it). 404 for a Stripe payment or one without a result.
+  voucherForPurchase: (purchaseId) => api.get(`/invoices/by-purchase/${purchaseId}/voucher`),
   // Rebuilds one invoice from TODAY's issuer profile and account, keeping its
   // number, its issue date and the payment it belongs to. The way to repair a
   // document issued while the issuer was still being set up — a wrong RNC, a
