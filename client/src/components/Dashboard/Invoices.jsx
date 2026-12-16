@@ -657,6 +657,33 @@ export default function Invoices() {
     }
   }
 
+  // «Voucher» of a payment made through AZUL. AZUL does not keep the voucher of
+  // these sales (the merchant does), so pagos-azul keeps one and the server
+  // asks it for the link. The tab opens in the click itself, before the answer:
+  // opened afterwards, the browser would block it as a pop-up.
+  const [voucherBusy, setVoucherBusy] = useState(null)
+  const openVoucher = async (purchaseId) => {
+    const tab = window.open('', '_blank')
+    setVoucherBusy(purchaseId)
+    setNotice('')
+    setError('')
+    try {
+      const { data: res } = await invoicesAPI.voucherForPurchase(purchaseId)
+      if (tab) {
+        tab.opener = null
+        tab.location.replace(res.url)
+      } else {
+        window.location.assign(res.url)
+      }
+    } catch (err) {
+      if (tab) tab.close()
+      if (err.response?.status === 404) setNotice(err.response?.data?.error || 'Este pago todavía no tiene voucher.')
+      else setError(err.response?.data?.error || 'No se pudo abrir el voucher')
+    } finally {
+      setVoucherBusy(null)
+    }
+  }
+
   // Rebuild the OPEN document from the configuration as it stands now, keeping
   // its number.
   //
@@ -1477,7 +1504,17 @@ export default function Invoices() {
                         )}
                       </td>
                       <td className="px-4 py-3">
-                        <div className="flex justify-end">
+                        <div className="flex justify-end items-center gap-2">
+                          {p.processor === 'azul' && (
+                            <button
+                              onClick={() => openVoucher(p.purchaseId)}
+                              disabled={voucherBusy === p.purchaseId}
+                              title="El comprobante de la tarjeta. AZUL no lo guarda: lo guarda Nebo."
+                              className="px-3 py-1.5 text-xs border border-gray-300 dark:border-dark-border rounded-lg text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-dark-hover disabled:opacity-50"
+                            >
+                              {voucherBusy === p.purchaseId ? 'Abriendo…' : 'Voucher'}
+                            </button>
+                          )}
                           {p.invoice ? (
                             <button
                               onClick={() => openInvoice(p.purchaseId)}
