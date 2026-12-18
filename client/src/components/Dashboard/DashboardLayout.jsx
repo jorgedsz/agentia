@@ -175,8 +175,6 @@ export default function DashboardLayout() {
   const { darkMode, toggleDarkMode } = useTheme()
   const { t, language, toggleLanguage } = useLanguage()
   const [switchingBack, setSwitchingBack] = useState(false)
-  // Monto escrito a mano para la compra que guarda la tarjeta AZUL (vacío = la mínima).
-  const [azulMonto, setAzulMonto] = useState('')
   // Sub-accounts switcher (floating panel)
   const [subAccountsOpen, setSubAccountsOpen] = useState(false)
   const [subAccounts, setSubAccounts] = useState([])
@@ -860,6 +858,8 @@ function AddCreditsModal({ setShowCreditModal, t, userRole, onCreditsUpdated }) 
   const [error, setError] = useState('')
   // Auto-recharge + saved card
   const [ar, setAr] = useState({ enabled: false, threshold: '', amount: '', hasCard: false, min: 1, max: 10000 })
+  // Monto escrito a mano para la compra que guarda la tarjeta AZUL (vacío = la mínima).
+  const [azulMonto, setAzulMonto] = useState('')
   const [setupLoading, setSetupLoading] = useState(false)
   const [arSaving, setArSaving] = useState(false)
   const [rechargeLoading, setRechargeLoading] = useState(false)
