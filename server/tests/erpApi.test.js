@@ -143,3 +143,17 @@ test('creates the AZUL minimum-purchase link the client is sent', async () => {
   assert.strictEqual((await s.pedir('POST', '/clients/21/azul-card-link', { body: {} })).status, 403);
   await s.cerrar();
 });
+
+test('the AZUL card link can charge an amount typed by hand instead of the minimum', async () => {
+  const s = await servidor();
+  const r = await s.pedir('POST', '/clients/19/azul-card-link', { body: { amount: 250.456 } });
+  assert.strictEqual(r.status, 201);
+  assert.strictEqual(r.json.amount, 250.46);
+  assert.strictEqual(Number(s.prisma.compras[0].amount), 250.46);
+  assert.strictEqual(s.azul.ordenes[0].guardarTarjeta, true);
+  for (const amount of [0.5, 10001, 'abc']) {
+    assert.strictEqual((await s.pedir('POST', '/clients/19/azul-card-link', { body: { amount } })).status, 400, String(amount));
+  }
+  assert.strictEqual(s.prisma.compras.length, 1);
+  await s.cerrar();
+});

@@ -145,14 +145,20 @@ valores de antes y los cambios).
 
 ## `POST /clients/:id/azul-card-link`
 
-Crea el enlace de la **compra mínima con AZUL** que guarda la tarjeta. Es para
+Crea el enlace de una **compra con AZUL** que guarda la tarjeta: la mínima, o el
+monto que se escriba a mano (`amount`). Es para
 mandárselo al cliente: lo abre, paga en la página de AZUL (Sword nunca ve el
 número de la tarjeta) y, cuando AZUL aprueba, la tarjeta queda guardada para la
 auto-recarga.
 
 ```json
-{ "slot": "primary" }
+{ "slot": "primary", "amount": 250 }
 ```
+
+`amount` (opcional): créditos en USD a comprar, entre `limits.minAmount` y
+`limits.maxAmount` (se redondea al centavo; fuera de rango → `400`). Sin `amount`
+es la compra mínima. Si el partner cobra impuesto, la tarjeta paga ese monto más
+el impuesto, y el monto completo se suma al saldo.
 
 `slot` (opcional): `"primary"` (por defecto) o `"backup"`. Si ese lugar ya tenía
 una tarjeta AZUL, la nueva la reemplaza y la anterior se retira de pagos-azul.

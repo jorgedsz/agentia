@@ -175,6 +175,8 @@ export default function DashboardLayout() {
   const { darkMode, toggleDarkMode } = useTheme()
   const { t, language, toggleLanguage } = useLanguage()
   const [switchingBack, setSwitchingBack] = useState(false)
+  // Monto escrito a mano para la compra que guarda la tarjeta AZUL (vacío = la mínima).
+  const [azulMonto, setAzulMonto] = useState('')
   // Sub-accounts switcher (floating panel)
   const [subAccountsOpen, setSubAccountsOpen] = useState(false)
   const [subAccounts, setSubAccounts] = useState([])
@@ -943,7 +945,16 @@ function AddCreditsModal({ setShowCreditModal, t, userRole, onCreditsUpdated }) 
     setSetupLoading(provider)
     setError('')
     try {
-      const { data } = provider === 'azul' ? await creditsAPI.azulCard() : await creditsAPI.setupCard()
+      let monto
+      if (provider === 'azul' && String(azulMonto).trim() !== '') {
+        monto = parseFloat(azulMonto)
+        if (!Number.isFinite(monto) || monto < (ar.min || 1) || monto > (ar.max || 10000)) {
+          setError(`El monto debe estar entre $${ar.min || 1} y $${ar.max || 10000}.`)
+          setSetupLoading(false)
+          return
+        }
+      }
+      const { data } = provider === 'azul' ? await creditsAPI.azulCard(undefined, monto) : await creditsAPI.setupCard()
       if (data.checkoutUrl) {
         window.location.href = data.checkoutUrl
       }
@@ -1231,10 +1242,22 @@ function AddCreditsModal({ setShowCreditModal, t, userRole, onCreditsUpdated }) 
                                   className="mt-2 w-full py-2 border border-primary-500 text-primary-600 dark:text-primary-400 hover:bg-primary-50 dark:hover:bg-primary-900/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
                                 >
                                   {setupLoading === 'azul' && <div className="animate-spin rounded-full h-3.5 w-3.5 border-b-2 border-primary-500"></div>}
-                                  {c.hasCard ? 'Cambiar tarjeta AZUL con una compra mínima' : 'Agregar tarjeta AZUL con una compra mínima'}
+                                  {String(azulMonto).trim() !== ''
+                                    ? `${c.hasCard ? 'Cambiar' : 'Agregar'} tarjeta AZUL comprando $${azulMonto}`
+                                    : (c.hasCard ? 'Cambiar tarjeta AZUL con una compra mínima' : 'Agregar tarjeta AZUL con una compra mínima')}
                                 </button>
+                                <label className="mt-2 flex items-center gap-2 text-[11px] text-gray-500 dark:text-gray-400">
+                                  <span>Monto a cargar (opcional, USD)</span>
+                                  <input
+                                    type="number" min={ar.min || 1} max={ar.max || 10000} step="0.01" inputMode="decimal"
+                                    value={azulMonto}
+                                    onChange={(e) => setAzulMonto(e.target.value)}
+                                    placeholder={Number(ar.azulCardPurchase.amount).toFixed(2)}
+                                    className="w-24 px-2 py-1 border border-gray-300 dark:border-dark-border rounded bg-white dark:bg-dark-card text-gray-900 dark:text-white text-xs"
+                                  />
+                                </label>
                                 <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-1">
-                                  Se cobran ${Number(ar.azulCardPurchase.amount).toFixed(2)} (más impuestos, si aplican) y ese monto se suma a tu saldo.
+                                  Se cobran ${String(azulMonto).trim() !== '' ? Number(azulMonto || 0).toFixed(2) : Number(ar.azulCardPurchase.amount).toFixed(2)} (más impuestos, si aplican) y ese monto se suma a tu saldo. Vacío = la compra mínima.
                                 </p>
                               </>
                             )}
