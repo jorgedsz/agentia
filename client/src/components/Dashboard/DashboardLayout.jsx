@@ -842,6 +842,8 @@ export default function DashboardLayout() {
 
 // Quick-pick amounts for buying credits. Any amount between min and max works.
 const CREDIT_PRESETS = [10, 25, 50, 100]
+// The processors a saved card can belong to, as clients know them.
+const PROVIDER_NAMES = { stripe: 'Stripe', azul: 'AZUL' }
 
 function AddCreditsModal({ setShowCreditModal, t, userRole, onCreditsUpdated }) {
   const { branding } = useAuth()
@@ -870,7 +872,7 @@ function AddCreditsModal({ setShowCreditModal, t, userRole, onCreditsUpdated }) 
   // checkout) and "Recargar ahora" (saved card, off-session).
   const amountQuote = useChargeQuote(amount, quoteCharge, { enabled: config.enabled && !ar.selfServiceDisabled })
   // What the automation will take every time it fires, and what it will credit.
-  const autoRechargeQuote = useChargeQuote(ar.amount, quoteCharge, { enabled: ar.hasCard && ar.enabled })
+  const autoRechargeQuote = useChargeQuote(ar.amount, quoteCharge, { enabled: (ar.hasCard || Object.values(ar.cards || {}).some((c) => c?.hasCard)) && ar.enabled })
 
   const fetchAr = () => creditsAPI.getAutoRecharge()
       .then(({ data }) => {
@@ -883,10 +885,18 @@ function AddCreditsModal({ setShowCreditModal, t, userRole, onCreditsUpdated }) 
           card: data.card || null,
           backupCard: data.backupCard || null,
           selfServiceDisabled: !!data.selfServiceDisabled,
-          // AZUL keeps a card only from a purchase: no "add card" button there.
+          // AZUL keeps a card only from a purchase (the minimum one will do), so
+          // Stripe gets a setup page and AZUL a minimum purchase.
           cardSetupSupported: data.cardSetupSupported !== false,
           provider: data.provider || null,
           paymentOptions: data.paymentOptions || [],
+          // Every processor the account may use, with its saved cards, and which
+          // one auto-recharge charges (the account's choice, else its main one).
+          allowedProviders: data.allowedProviders || data.paymentOptions || [],
+          cards: data.cards || {},
+          autoRechargeProvider: data.autoRechargeProvider || null,
+          chosenProvider: data.provider || null,
+          azulCardPurchase: data.azulCardPurchase || null,
           manualTopUpBlocked: data.manualTopUpBlocked || null,
           lastError: data.lastError || null,
           disabledByFailures: !!data.disabledByFailures,
@@ -926,12 +936,14 @@ function AddCreditsModal({ setShowCreditModal, t, userRole, onCreditsUpdated }) 
     }
   }
 
-  const handleAddCard = async () => {
-    setSetupLoading(true)
+  // Stripe vaults a card on its own setup page with no charge. AZUL cannot: its
+  // card is saved through a purchase on AZUL's page, here the minimum one, which
+  // goes to the balance like any other.
+  const handleAddCard = async (provider = 'stripe') => {
+    setSetupLoading(provider)
     setError('')
     try {
-      const { data } = await creditsAPI.setupCard()
-      // Stripe vaults the card on its own hosted page.
+      const { data } = provider === 'azul' ? await creditsAPI.azulCard() : await creditsAPI.setupCard()
       if (data.checkoutUrl) {
         window.location.href = data.checkoutUrl
       }
@@ -954,7 +966,17 @@ function AddCreditsModal({ setShowCreditModal, t, userRole, onCreditsUpdated }) 
     setArSaving(true)
     setError('')
     try {
-      await creditsAPI.updateAutoRecharge({ enabled: ar.enabled, threshold: parseFloat(ar.threshold), amount: parseFloat(ar.amount) })
+      const payload = { enabled: ar.enabled }
+      if (ar.enabled) {
+        payload.threshold = parseFloat(ar.threshold)
+        payload.amount = parseFloat(ar.amount)
+      }
+      // Which processor's card auto-recharge charges, only when there is a choice
+      // and it changed: an account that never picks one keeps its main processor.
+      if ((ar.allowedProviders || []).length > 1 && ar.chosenProvider && ar.chosenProvider !== (ar.autoRechargeProvider || ar.provider)) {
+        payload.provider = ar.chosenProvider
+      }
+      await creditsAPI.updateAutoRecharge(payload)
       setArMsg(t('credits.autoRechargeSaved') || 'Auto-recarga actualizada.')
       // Switching auto-recharge on below the threshold makes it charge on its own
       // within minutes; refresh so the manual buttons pause right away.
@@ -996,7 +1018,7 @@ function AddCreditsModal({ setShowCreditModal, t, userRole, onCreditsUpdated }) 
     setRechargeLoading(true)
     setError('')
     try {
-      const { data } = await creditsAPI.rechargeNow(amt)
+      const { data } = await creditsAPI.rechargeNow(amt, oneClickProvider || undefined)
       // Stripe settles on the spot; a charge still processing confirms by webhook.
       setArMsg(data?.settled
         ? (t('credits.rechargeDone') || 'Pago aprobado. Tus créditos ya están acreditados.')
@@ -1010,6 +1032,12 @@ function AddCreditsModal({ setShowCreditModal, t, userRole, onCreditsUpdated }) 
   }
 
   const closeModal = () => setShowCreditModal(false)
+
+  // "Recargar ahora" charges the saved card of the processor picked above (the
+  // first option when there is no picker), so the button follows the picker.
+  const oneClickProvider = payWith || ar.paymentOptions?.[0] || ar.provider
+  const oneClickHasCard = !!ar.cards?.[oneClickProvider]?.hasCard
+  const anyCard = (ar.allowedProviders || []).some((p) => ar.cards?.[p]?.hasCard)
 
   return (
     <>
@@ -1117,8 +1145,8 @@ function AddCreditsModal({ setShowCreditModal, t, userRole, onCreditsUpdated }) 
                     <>{t('credits.buyCredits') || 'Buy Credits'}</>
                   )}
                 </button>
-                {/* The saved card is Stripe's: no one-click charge once AZUL is chosen */}
-                {ar.hasCard && !(payWith === 'azul' && ar.provider !== 'azul') && (
+                {/* One click on the saved card of the processor picked above */}
+                {oneClickHasCard && (
                   <button
                     onClick={requestRecharge}
                     disabled={rechargeLoading || quoting || !amount || !!ar.manualTopUpBlocked}
@@ -1138,6 +1166,7 @@ function AddCreditsModal({ setShowCreditModal, t, userRole, onCreditsUpdated }) 
                     {t('credits.autoRecharge') || 'Auto-recarga'}
                   </h3>
                   <span className={`px-2 py-0.5 text-xs font-medium rounded-full ${ar.hasCard ? 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400' : 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300'}`}>
+                    {ar.hasCard && ar.allowedProviders?.length > 1 && ar.provider ? `${PROVIDER_NAMES[ar.provider] || ar.provider} · ` : ''}
                     {ar.hasCard ? (ar.card ? cardLabel(ar.card) : (t('credits.cardOnFile') || 'Tarjeta guardada')) : (t('credits.noCard') || 'Sin tarjeta')}
                   </span>
                 </div>
@@ -1176,21 +1205,86 @@ function AddCreditsModal({ setShowCreditModal, t, userRole, onCreditsUpdated }) 
                   </div>
                 )}
 
-                {!ar.hasCard && !ar.cardSetupSupported ? (
-                  <p className="text-xs text-gray-500 dark:text-gray-400">
-                    Tu tarjeta se guarda al hacer tu primera compra de créditos (pago seguro con AZUL). Después podrás activar la recarga automática.
-                  </p>
-                ) : !ar.hasCard ? (
-                  <button
-                    onClick={handleAddCard}
-                    disabled={setupLoading}
-                    className="w-full py-2.5 border border-primary-500 text-primary-600 dark:text-primary-400 hover:bg-primary-50 dark:hover:bg-primary-900/20 rounded-lg text-sm font-medium transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
-                  >
-                    {setupLoading && <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-primary-500"></div>}
-                    {t('credits.addCard') || 'Agregar tarjeta'}
-                  </button>
-                ) : (
+                {/* Saved cards: one row per processor the account may use, each
+                    with its own way to add a card. */}
+                <div className="space-y-2 mb-3">
+                  {(ar.allowedProviders || []).map((p) => {
+                    const c = ar.cards?.[p] || {}
+                    return (
+                      <div key={p} className="p-2.5 rounded-lg border border-gray-200 dark:border-dark-border">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-gray-700 dark:text-gray-300">{PROVIDER_NAMES[p] || p}</span>
+                          <span className="text-xs text-gray-500 dark:text-gray-400">
+                            {c.hasCard ? (c.card ? cardLabel(c.card) : (t('credits.cardOnFile') || 'Tarjeta guardada')) : (t('credits.noCard') || 'Sin tarjeta')}
+                          </span>
+                        </div>
+                        {p === 'azul' ? (
+                          <>
+                            <p className="text-xs text-gray-500 dark:text-gray-400 mt-1.5">
+                              AZUL no guarda una tarjeta sin cobrar: tu tarjeta AZUL se guarda al pagar tu próxima compra de créditos con AZUL (pago seguro en la página de AZUL).
+                            </p>
+                            {ar.azulCardPurchase && (
+                              <>
+                                <button
+                                  onClick={() => handleAddCard('azul')}
+                                  disabled={!!setupLoading || !!ar.manualTopUpBlocked}
+                                  className="mt-2 w-full py-2 border border-primary-500 text-primary-600 dark:text-primary-400 hover:bg-primary-50 dark:hover:bg-primary-900/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
+                                >
+                                  {setupLoading === 'azul' && <div className="animate-spin rounded-full h-3.5 w-3.5 border-b-2 border-primary-500"></div>}
+                                  {c.hasCard ? 'Cambiar tarjeta AZUL con una compra mínima' : 'Agregar tarjeta AZUL con una compra mínima'}
+                                </button>
+                                <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-1">
+                                  Se cobran ${Number(ar.azulCardPurchase.amount).toFixed(2)} (más impuestos, si aplican) y ese monto se suma a tu saldo.
+                                </p>
+                              </>
+                            )}
+                          </>
+                        ) : (
+                          <button
+                            onClick={() => handleAddCard('stripe')}
+                            disabled={!!setupLoading}
+                            className="mt-2 w-full py-2 border border-primary-500 text-primary-600 dark:text-primary-400 hover:bg-primary-50 dark:hover:bg-primary-900/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
+                          >
+                            {setupLoading === 'stripe' && <div className="animate-spin rounded-full h-3.5 w-3.5 border-b-2 border-primary-500"></div>}
+                            {c.hasCard ? (t('credits.changeCard') || 'Cambiar tarjeta') : (t('credits.addCard') || 'Agregar tarjeta')}
+                          </button>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+
+                {anyCard && (
                   <div className="space-y-3">
+                    {/* Which card auto-recharge charges, when there is more than one processor */}
+                    {ar.allowedProviders.length > 1 && (
+                      <fieldset>
+                        <legend className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1.5">Cobrar la auto-recarga con</legend>
+                        <div className="grid grid-cols-2 gap-2">
+                          {ar.allowedProviders.map((p) => {
+                            const has = !!ar.cards?.[p]?.hasCard
+                            return (
+                              <label key={p} className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-sm ${ar.chosenProvider === p ? 'border-primary-500 bg-primary-50 dark:bg-primary-900/20' : 'border-gray-200 dark:border-dark-border'} ${has ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'}`}>
+                                <input
+                                  type="radio"
+                                  name="auto-recharge-provider"
+                                  value={p}
+                                  checked={ar.chosenProvider === p}
+                                  disabled={!has}
+                                  onChange={() => { setAr(s => ({ ...s, chosenProvider: p })); setError('') }}
+                                  className="text-primary-600 focus:ring-primary-500"
+                                />
+                                <span className="text-gray-800 dark:text-gray-200">{PROVIDER_NAMES[p] || p}</span>
+                              </label>
+                            )
+                          })}
+                        </div>
+                        {ar.chosenProvider === 'azul' && ar.paymentOptions[0] === 'stripe' && (
+                          <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-1">Con AZUL se cobra en pesos (RD$), a la tasa de venta del Banco Central.</p>
+                        )}
+                      </fieldset>
+                    )}
+
                     <label className="flex items-center gap-2.5 cursor-pointer select-none">
                       <input
                         type="checkbox"
@@ -1257,13 +1351,6 @@ function AddCreditsModal({ setShowCreditModal, t, userRole, onCreditsUpdated }) 
                     >
                       {arSaving ? (t('common.updating') || 'Guardando...') : (t('common.save') || 'Guardar')}
                     </button>
-                    {ar.cardSetupSupported && <button
-                      onClick={handleAddCard}
-                      disabled={setupLoading}
-                      className="w-full text-xs text-gray-500 dark:text-gray-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors disabled:opacity-50"
-                    >
-                      {t('credits.changeCard') || 'Cambiar tarjeta'}
-                    </button>}
                   </div>
                 )}
               </div>

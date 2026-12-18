@@ -8,6 +8,7 @@ const {
   listCredits,
   purchaseCredits,
   setupCard,
+  azulCardPurchase,
   removeCard,
   getAutoRecharge,
   updateAutoRecharge,
@@ -49,6 +50,8 @@ router.get('/quote', getQuote);
 // ── Auto-recharge / saved card (self-service) ──
 // NOTE: declared before the '/:userId' routes so these literal paths match first.
 router.post('/setup-card', setupCard);
+// AZUL keeps a card only from a purchase: the minimum one, credited to the balance.
+router.post('/azul-card', azulCardPurchase);
 router.delete('/card', removeCard);
 router.get('/auto-recharge', getAutoRecharge);
 router.put('/auto-recharge', updateAutoRecharge);

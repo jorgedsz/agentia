@@ -98,8 +98,8 @@ function cardProviderFor(mode, azul = require('../services/azulPagos').cliente()
  * cardProviderFor, plus AZUL next to Stripe when the partner that collects
  * through its own Stripe also accepts it (`acceptsAzul`). What AZUL collects
  * lands in Nebo AI's merchant, not in the partner's Stripe, which is why it is
- * the OWNER's switch. Saved cards and automatic charges keep following
- * cardProviderFor alone. `billing` is what getEffectiveBilling returns.
+ * the OWNER's switch. The account may also keep an AZUL card and choose it for
+ * automatic charges (chargeProviderFor). `billing` is what getEffectiveBilling returns.
  * Returns ['stripe'] | ['stripe', 'azul'] | ['azul'] | [].
  */
 function paymentOptionsFor(billing, azul = require('../services/azulPagos').cliente()) {
@@ -107,6 +107,21 @@ function paymentOptionsFor(billing, azul = require('../services/azulPagos').clie
   if (!main) return [];
   if (main === 'stripe' && billing.partner?.acceptsAzul && azul.habilitado) return ['stripe', 'azul'];
   return [main];
+}
+
+/**
+ * Which processor's saved card is charged when nobody is present (auto-recharge,
+ * "Recargar ahora", cut billing, collecting a balance): the one the account chose
+ * (`user.autoRechargeProvider`) while that processor is still one of its
+ * payment options, else the account's main processor, exactly as before the
+ * choice existed. Under a Stripe partner that accepts AZUL the client may pick
+ * AZUL; the money then lands in Nebo AI's AZUL merchant, not the partner's Stripe.
+ * Returns 'stripe' | 'azul' | null.
+ */
+function chargeProviderFor(user, billing, azul = require('../services/azulPagos').cliente()) {
+  const chosen = user?.autoRechargeProvider;
+  if (chosen && paymentOptionsFor(billing, azul).includes(chosen)) return chosen;
+  return cardProviderFor(billing?.mode, azul);
 }
 
 /**
@@ -127,6 +142,7 @@ module.exports = {
   getEffectiveBilling,
   cardProviderFor,
   paymentOptionsFor,
+  chargeProviderFor,
   isSelfServiceMode,
   generateWebhookToken,
 };

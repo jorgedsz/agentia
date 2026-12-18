@@ -214,10 +214,14 @@ export const creditsAPI = {
   }),
   // Saved card + auto-recharge (self-service)
   setupCard: (slot) => api.post('/credits/setup-card', slot ? { slot } : {}),
-  removeCard: (slot) => api.delete('/credits/card', { data: { slot } }),
+  // "Agregar tarjeta AZUL con una compra mínima": AZUL saves a card only from a
+  // purchase, so this opens AZUL's page for the minimum amount (credited).
+  azulCard: (slot) => api.post('/credits/azul-card', slot ? { slot } : {}),
+  removeCard: (slot, provider) => api.delete('/credits/card', { data: { slot, ...(provider ? { provider } : {}) } }),
   getAutoRecharge: () => api.get('/credits/auto-recharge'),
   updateAutoRecharge: (data) => api.put('/credits/auto-recharge', data),
-  rechargeNow: (amount) => api.post('/credits/recharge-now', { amount }),
+  // `provider` picks which saved card; left out, the one auto-recharge charges.
+  rechargeNow: (amount, provider) => api.post('/credits/recharge-now', { amount, ...(provider ? { provider } : {}) }),
   // Collect from an account's saved card (OWNER, or the partner above it)
   getCardStatus: (userId) => api.get(`/credits/${userId}/card`),
   // "Otros cobros": hand-made balance moves with a concept

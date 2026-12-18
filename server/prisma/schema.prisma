@@ -61,6 +61,7 @@ model User {
   autoRechargeFailCount       Int                   @default(0) // Consecutive failed charges; auto-disables after N
   autoRechargeLastError       String? // Why the last charge was declined (shown to the customer)
   autoRechargeLastErrorAt     DateTime? // When that decline happened
+  autoRechargeProvider        String? // Which saved card auto-recharge charges: "stripe" | "azul"; null = the account's main processor (cardProviderFor)
   // ── Cut billing (charge every ~15 days, always holding a week in reserve) ──
   // Instead of topping up a fixed amount at a fixed threshold, the account is
   // kept funded in days of its own consumption: when the balance drops to the
@@ -806,6 +807,7 @@ model CreditPurchase {
   stripePaymentIntentId String? // Stripe PaymentIntent (pi_...) for this purchase — links the webhook back to this row
   azulOrdenId           String? // pagos-azul order id (AZUL purchases)
   processor             String? // "azul" for AZUL purchases, set at creation (before the order id is known); null for Stripe
+  saveCardSlot          String? // AZUL "add card" purchase: the card slot ("primary" | "backup") its card replaces once approved
   billingPeriodId       Int? // The month this payment settles, when it was started from the billing-periods screen rather than against the running balance
   periodStart           DateTime? // Usage this payment settles: from here…
   periodEnd             DateTime? // …to here. Frozen when the checkout is created, so the emailed report matches the amount charged even if the account keeps consuming while it pays.

@@ -7,7 +7,7 @@
 const billing = require('../services/billingPeriods');
 const { buildPaymentReport } = require('../services/paymentReport');
 const { canManageAccount } = require('../utils/accountAccess');
-const { getEffectiveBilling, cardProviderFor } = require('../utils/billingMode');
+const { getEffectiveBilling, chargeProviderFor } = require('../utils/billingMode');
 const { savedCardId } = require('../utils/savedCard');
 const { extractDeclineReason } = require('../utils/autoRecharge');
 const { logAudit } = require('../utils/auditLog');
@@ -46,8 +46,9 @@ const list = async (req, res) => {
     if (!target) return;
 
     const periods = await billing.syncPeriods(req.prisma, target);
-    const { mode } = await getEffectiveBilling(req.prisma, target.id).catch(() => ({ mode: 'platform' }));
-    const provider = cardProviderFor(mode);
+    const billingMode = await getEffectiveBilling(req.prisma, target.id).catch(() => ({ mode: 'platform' }));
+    const { mode } = billingMode;
+    const provider = chargeProviderFor(target, billingMode);
 
     res.json({
       readOnly: target.id === req.user.id,
@@ -286,9 +287,10 @@ const charge = async (req, res) => {
     const blocked = await require('../services/creditCheckout').manualTopUpBlocker(req.prisma, target.id);
     if (blocked) return res.status(409).json({ error: blocked });
 
-    const { mode } = await getEffectiveBilling(req.prisma, target.id).catch(() => ({ mode: 'platform' }));
-    // Stripe and AZUL accounts have a card; manual ones are loaded by hand.
-    const provider = cardProviderFor(mode);
+    const billingMode = await getEffectiveBilling(req.prisma, target.id).catch(() => ({ mode: 'platform' }));
+    // Stripe and AZUL accounts have a card; manual ones are loaded by hand. The
+    // card is the processor the account chose for automatic charges.
+    const provider = chargeProviderFor(target, billingMode);
     if (!provider) {
       return res.status(400).json({ error: 'Esta cuenta está en carga manual de saldo: no tiene tarjeta que cobrar.' });
     }
@@ -389,8 +391,9 @@ const cyclePlan = async (req, res) => {
 
     const cycle = require('../services/cycleBilling');
     const plan = await cycle.planFor(req.prisma, target);
-    const { mode } = await getEffectiveBilling(req.prisma, target.id).catch(() => ({ mode: 'platform' }));
-    const provider = cardProviderFor(mode);
+    const billingMode = await getEffectiveBilling(req.prisma, target.id).catch(() => ({ mode: 'platform' }));
+    const { mode } = billingMode;
+    const provider = chargeProviderFor(target, billingMode);
 
     res.json({
       plan,

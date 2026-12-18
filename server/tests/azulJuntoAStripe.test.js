@@ -34,7 +34,7 @@ test('the partner switch is what adds AZUL, always after Stripe', async () => {
     const billing = await getEffectiveBilling(prisma, 19);
     assert.deepStrictEqual(paymentOptionsFor(billing, azul), esperado);
     assert.deepStrictEqual(paymentOptionsFor(billing, azulOff), ['stripe']);
-    // Saved cards and automatic charges stay on Stripe either way.
+    // The main processor stays Stripe; AZUL for automatic charges is the client's choice.
     assert.strictEqual(cardProviderFor(billing.mode, azul), 'stripe');
   }
 });
@@ -46,14 +46,15 @@ test('other billing modes ignore the switch', async () => {
   assert.deepStrictEqual(paymentOptionsFor({ mode: 'platform', partner: null }, azulOff), []);
 });
 
-test('choosing AZUL opens its page without keeping the card', async () => {
+test('choosing AZUL opens its page and keeps the card for auto-recharge', async () => {
   const { prisma, azul, compras, pedidos } = montar({ acceptsAzul: true });
   const r = await createCreditCheckout(prisma, 19, 50, { ...URLS, provider: 'azul', azul });
   assert.strictEqual(r.provider, 'azul');
   assert.strictEqual(r.checkoutUrl, 'https://azul/ir/o1');
   assert.strictEqual(compras[0].processor, 'azul');
   assert.strictEqual(pedidos[0].monto, 50);
-  assert.strictEqual(pedidos[0].guardarTarjeta, false);
+  // Kept so the client can choose AZUL for auto-recharge (Ed, 2026-12-18).
+  assert.strictEqual(pedidos[0].guardarTarjeta, true);
 });
 
 test('without a choice, or choosing Stripe, the payment still goes to Stripe', async () => {

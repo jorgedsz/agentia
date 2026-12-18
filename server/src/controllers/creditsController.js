@@ -1,11 +1,15 @@
-const { AUTO_RECHARGE_MAX_FAILS, extractDeclineReason } = require('../utils/autoRecharge');
-const { getEffectiveBilling, isSelfServiceMode, cardProviderFor, paymentOptionsFor } = require('../utils/billingMode');
+const { extractDeclineReason } = require('../utils/autoRecharge');
+const { getEffectiveBilling, isSelfServiceMode, paymentOptionsFor, chargeProviderFor } = require('../utils/billingMode');
 const { savedCardId, cardColumn } = require('../utils/savedCard');
 const azulPagos = require('../services/azulPagos');
 const { getStripeConfigForUser } = require('../utils/stripeConfig');
 const { settleCreditPurchase } = require('../utils/creditSettlement');
 const { logAudit } = require('../utils/auditLog');
-const { createCreditCheckout, createCardSetupCheckout, resolveReceiptEmail, CheckoutError, creditsLabel, manualTopUpBlocker, confirmAzulOrder } = require('../services/creditCheckout');
+const {
+  createCreditCheckout, createCardSetupCheckout, createAzulCardPurchase, resolveReceiptEmail, CheckoutError,
+  creditsLabel, manualTopUpBlocker, confirmAzulOrder, CREDITS_MIN_AMOUNT, CREDITS_MAX_AMOUNT,
+} = require('../services/creditCheckout');
+const { readAutoRechargeConfig, saveAutoRechargeConfig, AutoRechargeConfigError } = require('../services/autoRechargeConfig');
 const { decrypt } = require('../utils/encryption');
 const { returnBase } = require('../utils/returnBase');
 const { cardsOnFile } = require('../services/cardOnFile');
@@ -578,8 +582,10 @@ const getCardStatus = async (req, res) => {
       return res.status(403).json({ error: 'You cannot collect from this account.' });
     }
 
-    const { mode } = await getEffectiveBilling(req.prisma, target.id).catch(() => ({ mode: 'platform' }));
-    const provider = cardProviderFor(mode);
+    const billing = await getEffectiveBilling(req.prisma, target.id).catch(() => ({ mode: 'platform' }));
+    const { mode } = billing;
+    // The card that would be charged: the account's chosen processor, else its main one.
+    const provider = chargeProviderFor(target, billing);
 
     res.json({
       balance: target.vapiCredits,
@@ -623,9 +629,10 @@ const chargeCardForUser = async (req, res) => {
       return res.status(400).json({ error: `El monto debe estar entre $${CHARGE_MIN_AMOUNT} y $${CREDITS_MAX_AMOUNT}.` });
     }
 
-    const { mode } = await getEffectiveBilling(req.prisma, target.id).catch(() => ({ mode: 'platform' }));
+    const billing = await getEffectiveBilling(req.prisma, target.id).catch(() => ({ mode: 'platform' }));
     // Stripe and AZUL accounts can be charged; manual ones are topped up by hand.
-    const provider = cardProviderFor(mode);
+    // The card charged is the processor the account chose for automatic charges.
+    const provider = chargeProviderFor(target, billing);
     if (!provider) {
       return res.status(400).json({ error: 'Esta cuenta está en carga manual de saldo: no tiene tarjeta que cobrar.' });
     }
@@ -635,7 +642,7 @@ const chargeCardForUser = async (req, res) => {
 
     let result;
     try {
-      result = await performOffSessionCharge(req.prisma, target, amount, 'manual_card');
+      result = await performOffSessionCharge(req.prisma, target, amount, 'manual_card', null, { provider });
     } catch (err) {
       const reason = extractDeclineReason(err);
       console.error(`[Credits] Collection of $${amount} from user ${target.id} failed:`, reason);
@@ -672,7 +679,7 @@ const chargeCardForUser = async (req, res) => {
         amount,
         charged: breakdown.total,
         taxAmount: breakdown.taxAmount,
-        provider: 'stripe',
+        provider,
         settled,
       },
       req,
@@ -781,8 +788,7 @@ const listCredits = async (req, res) => {
  * Only accounts under a partner billing through Stripe can buy; the rest are
  * refused with the manual-billing message (see services/creditCheckout.js).
  */
-const CREDITS_MIN_AMOUNT = 1;
-const CREDITS_MAX_AMOUNT = 10000;
+// CREDITS_MIN_AMOUNT / CREDITS_MAX_AMOUNT live in services/creditCheckout.js.
 
 const purchaseCredits = async (req, res) => {
   try {
@@ -845,10 +851,19 @@ async function performOffSessionCharge(prisma, user, amount, kind, card, options
   // charge and the row recording it cannot disagree.
   const charge = await resolveCharge(prisma, user.id, amount);
 
-  // Platform accounts charge their saved AZUL card through pagos-azul.
+  // Which processor's card: the one passed in (a backup from the same list),
+  // else the one the caller asked for, else the account's chosen processor
+  // (chargeProviderFor: its choice, or its main processor when it made none).
+  // AZUL cards are charged through pagos-azul, Stripe cards in the partner's Stripe.
   const azul = deps.azul || azulPagos.cliente();
-  const { mode } = await getEffectiveBilling(prisma, user.id).catch(() => ({ mode: 'platform' }));
-  if (cardProviderFor(mode, azul) === 'azul') {
+  const billing = await getEffectiveBilling(prisma, user.id).catch(() => ({ mode: 'platform' }));
+  const provider = card?.provider || options.provider || chargeProviderFor(user, billing, azul);
+  if (provider === 'azul') {
+    if (!paymentOptionsFor(billing, azul).includes('azul')) {
+      const err = new Error('This account cannot pay with AZUL');
+      err.code = 'NO_CARD';
+      throw err;
+    }
     return performAzulCharge(prisma, user, charge, kind, card, periodData, { azul, settle: deps.settle || settleCreditPurchase });
   }
 
@@ -1031,18 +1046,21 @@ async function performAzulCharge(prisma, user, charge, kind, card, periodData, {
  * declined purchase's `credits`, never its `amount`, or the retry would collect
  * the tax a second time on top of a total that already included it.
  */
-async function chargeNextCard(prisma, userId, amount, kind, failedPaymentMethodId) {
+async function chargeNextCard(prisma, userId, amount, kind, failedPaymentMethodId, deps = {}) {
   const { getSavedCards } = require('../utils/autoRecharge');
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user) return false;
-  const { mode } = await getEffectiveBilling(prisma, userId).catch(() => ({ mode: 'platform' }));
-  const provider = cardProviderFor(mode);
-  if (!provider) return false; // manual accounts have no card
-  const cards = getSavedCards(user, provider);
-  const idx = cards.findIndex((c) => c.paymentMethodId === failedPaymentMethodId);
-  const next = idx >= 0 ? cards[idx + 1] : null;
-  if (!next) return false; // no backup card left to try
-  await performOffSessionCharge(prisma, user, amount, kind, next);
+  const billing = await getEffectiveBilling(prisma, userId).catch(() => ({ mode: 'platform' }));
+  // The backup of the card that failed, on the same processor: an account may
+  // hold Stripe and AZUL cards at once, and the fallback stays where the charge was.
+  let next = null;
+  for (const provider of paymentOptionsFor(billing, deps.azul || azulPagos.cliente())) {
+    const cards = getSavedCards(user, provider);
+    const idx = cards.findIndex((c) => c.paymentMethodId === failedPaymentMethodId);
+    if (idx >= 0) { next = cards[idx + 1] || null; break; }
+  }
+  if (!next) return false; // no backup card left to try (or manual: no card at all)
+  await performOffSessionCharge(prisma, user, amount, kind, next, {}, deps);
   console.log(`[Auto-Recharge] Retried $${amount} for user ${userId} on backup card after ${failedPaymentMethodId} declined`);
   return true;
 }
@@ -1052,7 +1070,7 @@ async function chargeNextCard(prisma, userId, amount, kind, failedPaymentMethodI
  * billing a call. Applies all guardrails (enabled, threshold, cooldown, daily
  * cap, pending lock) and silently no-ops when any fails. Never throws.
  */
-async function triggerAutoRecharge(prisma, userId) {
+async function triggerAutoRecharge(prisma, userId, deps = {}) {
   try {
     const user = await prisma.user.findUnique({ where: { id: userId } });
     if (!user) return;
@@ -1063,7 +1081,8 @@ async function triggerAutoRecharge(prisma, userId) {
     // Only Stripe accounts self-charge. Platform and manual accounts have no
     // card payment — whoever manages them loads credit by hand.
     const billing = await getEffectiveBilling(prisma, userId).catch(() => ({ mode: 'platform' }));
-    const provider = cardProviderFor(billing.mode);
+    // The processor the account chose for auto-recharge, else its main one.
+    const provider = chargeProviderFor(user, billing, deps.azul || azulPagos.cliente());
     if (!provider) return;
     if (!savedCardId(user, provider)) return; // no saved card
     const threshold = user.autoRechargeThreshold;
@@ -1136,7 +1155,7 @@ async function triggerAutoRecharge(prisma, userId) {
     let lastErr = null;
     for (const card of cards) {
       try {
-        await performOffSessionCharge(prisma, user, amount, 'auto_recharge', card);
+        await performOffSessionCharge(prisma, user, amount, 'auto_recharge', card, {}, deps);
         console.log(`[Auto-Recharge] Charged user ${userId} $${amount} on ${card.slot} card (balance was $${user.vapiCredits.toFixed(2)} < $${threshold})`);
         return; // accepted for processing — stop; webhook decides the rest
       } catch (err) {
@@ -1257,19 +1276,64 @@ const setupCard = async (req, res) => {
 };
 
 /**
- * Remove a saved card. Body/query: { slot: 'primary' | 'backup' }.
+ * "Agregar tarjeta AZUL con una compra mínima": opens AZUL's payment page for the
+ * smallest credit purchase; the amount goes to the balance and, once approved,
+ * the card is kept for auto-recharge. Body: { slot?: 'primary' | 'backup' }.
+ * POST /api/credits/azul-card
+ */
+const azulCardPurchase = async (req, res) => {
+  try {
+    const base = await returnBase(req);
+    const result = await createAzulCardPurchase(req.prisma, req.user.id, {
+      successUrl: `${base}/dashboard?checkout=success`,
+      cancelUrl: `${base}/dashboard?checkout=cancelled`,
+      slot: req.body?.slot,
+    });
+    logAudit(req.prisma, {
+      userId: req.user.id,
+      actorId: req.user.id,
+      actorType: 'user',
+      action: 'credits.azul_card_purchase',
+      resourceType: 'credit_purchase',
+      resourceId: String(result.purchaseId),
+      details: { amount: result.amount, slot: req.body?.slot === 'backup' ? 'backup' : 'primary' },
+      req,
+    });
+    res.json(result);
+  } catch (error) {
+    if (error instanceof CheckoutError) {
+      return res.status(error.status).json({ error: error.message });
+    }
+    console.error('Error starting the AZUL card purchase:', error.response?.data || error.message);
+    res.status(500).json({ error: 'No se pudo iniciar la compra con AZUL' });
+  }
+};
+
+/**
+ * Remove a saved card. Body/query: { slot: 'primary' | 'backup', provider?: 'stripe' | 'azul' }.
+ * `provider` left out = the processor auto-recharge charges.
  * DELETE /api/credits/card
  */
 const removeCard = async (req, res) => {
   try {
     const slot = (req.body?.slot || req.query?.slot) === 'backup' ? 'backup' : 'primary';
-    const { mode } = await getEffectiveBilling(req.prisma, req.user.id).catch(() => ({ mode: 'platform' }));
-    const provider = cardProviderFor(mode) || 'stripe';
+    const billing = await getEffectiveBilling(req.prisma, req.user.id).catch(() => ({ mode: 'platform' }));
+    const current = await req.prisma.user.findUnique({ where: { id: req.user.id } });
+    const asked = req.body?.provider || req.query?.provider;
+    let provider;
+    if (asked) {
+      if (asked !== 'stripe' && asked !== 'azul') return res.status(400).json({ error: 'Proveedor no válido.' });
+      provider = asked;
+    } else {
+      provider = chargeProviderFor(current, billing) || 'stripe';
+    }
     const data = { [cardColumn(provider, slot)]: null };
+    // Without its primary card, a processor can no longer be the chosen one:
+    // auto-recharge goes back to the account's main processor.
+    if (slot === 'primary' && current?.autoRechargeProvider === provider) data.autoRechargeProvider = null;
 
     // An AZUL card is retired in pagos-azul too, so it can never be charged again.
     if (provider === 'azul') {
-      const current = await req.prisma.user.findUnique({ where: { id: req.user.id } });
       const tarjetaId = savedCardId(current, 'azul', slot);
       if (tarjetaId) {
         await azulPagos.cliente().retirarTarjeta(tarjetaId)
@@ -1280,22 +1344,20 @@ const removeCard = async (req, res) => {
     // Detach the card in Stripe too, so removing it here also stops it from living
     // in the partner's Stripe account. Best-effort: if the detach fails we still
     // clear our side rather than leaving a card the customer thinks they removed.
-    const stripe = await getStripeConfigForUser(req.prisma, req.user.id);
-    if (stripe.mode === 'own_stripe' && stripe.isConfigured) {
-      const current = await req.prisma.user.findUnique({
-        where: { id: req.user.id },
-        select: { stripePaymentMethodId: true, stripePaymentMethodIdBackup: true },
-      });
-      const paymentMethodId = slot === 'backup' ? current?.stripePaymentMethodIdBackup : current?.stripePaymentMethodId;
-      if (paymentMethodId) {
-        const stripeService = require('../services/stripeService');
-        await stripeService.detachPaymentMethod(paymentMethodId, stripe.secretKey)
-          .catch((err) => console.error('[Credits] Could not detach Stripe card:', err.message));
+    if (provider === 'stripe') {
+      const stripe = await getStripeConfigForUser(req.prisma, req.user.id);
+      if (stripe.mode === 'own_stripe' && stripe.isConfigured) {
+        const paymentMethodId = slot === 'backup' ? current?.stripePaymentMethodIdBackup : current?.stripePaymentMethodId;
+        if (paymentMethodId) {
+          const stripeService = require('../services/stripeService');
+          await stripeService.detachPaymentMethod(paymentMethodId, stripe.secretKey)
+            .catch((err) => console.error('[Credits] Could not detach Stripe card:', err.message));
+        }
       }
     }
 
     await req.prisma.user.update({ where: { id: req.user.id }, data });
-    res.json({ success: true, slot });
+    res.json({ success: true, slot, provider });
   } catch (error) {
     console.error('Error removing card:', error.message);
     res.status(500).json({ error: 'Failed to remove card' });
@@ -1305,29 +1367,17 @@ const removeCard = async (req, res) => {
 /**
  * Get the requester's auto-recharge config and whether a card is on file.
  * GET /api/credits/auto-recharge
+ *
+ * The top-level card fields (hasCard, card, provider...) describe the processor
+ * auto-recharge charges; `cards` holds every processor the account may use, so
+ * the panel can offer "add card" for each and let the account choose.
  */
 const getAutoRecharge = async (req, res) => {
   try {
-    const user = await req.prisma.user.findUnique({
-      where: { id: req.user.id },
-      select: {
-        id: true,
-        autoRechargeEnabled: true,
-        autoRechargeThreshold: true,
-        autoRechargeAmount: true,
-        stripePaymentMethodId: true,
-        stripePaymentMethodIdBackup: true,
-        azulTarjetaId: true,
-        azulTarjetaIdBackup: true,
-        autoRechargeFailCount: true,
-        autoRechargeLastError: true,
-        autoRechargeLastErrorAt: true,
-      },
-    });
-    const failCount = user?.autoRechargeFailCount || 0;
-    // Effective billing mode governs whether this account can self-purchase credits.
-    const billing = await getEffectiveBilling(req.prisma, req.user.id).catch(() => ({ mode: 'platform' }));
-    const provider = cardProviderFor(billing.mode);
+    const cfg = await readAutoRechargeConfig(req.prisma, req.user.id);
+    if (!cfg) return res.status(404).json({ error: 'User not found' });
+    const { billing, chargeProvider: provider } = cfg;
+    const current = provider ? cfg.cards[provider] : null;
 
     // Diagnostics: a pending off-session charge that never settled (webhook lost)
     // would block every future auto-recharge via the pending lock. Surface it, plus
@@ -1342,26 +1392,34 @@ const getAutoRecharge = async (req, res) => {
     const pendingAgeMin = pending ? Math.round((Date.now() - new Date(pending.createdAt).getTime()) / 60000) : null;
 
     res.json({
-      enabled: !!user?.autoRechargeEnabled,
-      threshold: user?.autoRechargeThreshold ?? null,
-      amount: user?.autoRechargeAmount ?? null,
-      // Stripe and AZUL accounts can have a card; manual ones have none.
-      hasCard: !!savedCardId(user, provider),
-      hasBackupCard: !!savedCardId(user, provider, 'backup'),
-      ...(await cardsOnFile(req.prisma, user, { mode: billing.mode, provider })),
+      enabled: cfg.enabled,
+      threshold: cfg.threshold,
+      amount: cfg.amount,
+      // The card auto-recharge charges. Stripe and AZUL accounts can have one;
+      // manual ones have none.
+      hasCard: !!current?.hasCard,
+      hasBackupCard: !!current?.hasBackupCard,
+      card: current?.card || null,
+      backupCard: current?.backupCard || null,
       provider,
+      // The account's own choice (null = its main processor) and what it may choose from.
+      autoRechargeProvider: cfg.provider,
+      allowedProviders: cfg.allowedProviders,
+      cards: cfg.cards,
       // How a purchase can be paid; more than one when the partner's Stripe and
-      // AZUL are both accepted. `provider` above stays the saved card's.
-      paymentOptions: paymentOptionsFor(billing),
-      // AZUL keeps a card only from a purchase, so "add a card" is Stripe-only.
-      cardSetupSupported: provider === 'stripe',
+      // AZUL are both accepted.
+      paymentOptions: cfg.allowedProviders,
+      // Stripe saves a card without a charge; AZUL only through a purchase,
+      // which can be the minimum one (azulCardPurchase).
+      cardSetupSupported: cfg.allowedProviders.includes('stripe'),
+      azulCardPurchase: cfg.allowedProviders.includes('azul') ? { amount: CREDITS_MIN_AMOUNT } : null,
       // Surface the last decline so the customer knows why the card failed
       // instead of auto-recharge going quiet after 3 silent failures.
-      lastError: user?.autoRechargeLastError || null,
-      lastErrorAt: user?.autoRechargeLastErrorAt || null,
-      failCount,
-      maxFails: AUTO_RECHARGE_MAX_FAILS,
-      disabledByFailures: failCount >= AUTO_RECHARGE_MAX_FAILS && !user?.autoRechargeEnabled,
+      lastError: cfg.lastError,
+      lastErrorAt: cfg.lastErrorAt,
+      failCount: cfg.failCount,
+      maxFails: cfg.maxFails,
+      disabledByFailures: cfg.disabledByFailures,
       pending: pending ? { amount: pending.amount, ageMinutes: pendingAgeMin } : null,
       recentAttempts: recent.map(p => ({ amount: p.amount, status: p.status, kind: p.kind, error: p.errorMessage || null, at: p.createdAt })),
       // Off Stripe (platform or manual), the account can't self-purchase —
@@ -1383,50 +1441,32 @@ const getAutoRecharge = async (req, res) => {
 /**
  * Update the requester's own auto-recharge config (self-service).
  * PUT /api/credits/auto-recharge
- * Body: { enabled: boolean, threshold: number, amount: number }
+ * Body: { enabled: boolean, threshold?: number, amount?: number, provider?: 'stripe' | 'azul' | null }
+ * Validated by services/autoRechargeConfig.js, the same rules as the ERP API.
  */
 const updateAutoRecharge = async (req, res) => {
   try {
-    const { enabled, threshold, amount } = req.body;
-
-    const user = await req.prisma.user.findUnique({
-      where: { id: req.user.id },
-      select: { stripePaymentMethodId: true, azulTarjetaId: true },
-    });
-    const { mode } = await getEffectiveBilling(req.prisma, req.user.id).catch(() => ({ mode: 'platform' }));
-    // Stripe and AZUL accounts have a card to auto-recharge with.
-    const savedCard = savedCardId(user, cardProviderFor(mode));
-
-    if (enabled) {
-      if (!savedCard) {
-        return res.status(400).json({ error: 'Add a payment method before enabling auto-recharge.' });
-      }
-      const t = parseFloat(threshold);
-      const a = Math.round(parseFloat(amount) * 100) / 100;
-      if (!Number.isFinite(t) || t < 0) {
-        return res.status(400).json({ error: 'Threshold must be 0 or greater.' });
-      }
-      if (!Number.isFinite(a) || a < CREDITS_MIN_AMOUNT || a > CREDITS_MAX_AMOUNT) {
-        return res.status(400).json({ error: `Recharge amount must be between $${CREDITS_MIN_AMOUNT} and $${CREDITS_MAX_AMOUNT}.` });
-      }
-      await req.prisma.user.update({
-        where: { id: req.user.id },
-        data: {
-          autoRechargeEnabled: true,
-          autoRechargeThreshold: t,
-          autoRechargeAmount: a,
-          autoRechargeFailCount: 0, // re-enabling clears prior failures
-        },
-      });
-    } else {
-      await req.prisma.user.update({
-        where: { id: req.user.id },
-        data: { autoRechargeEnabled: false },
-      });
+    const body = {};
+    for (const k of ['enabled', 'threshold', 'amount', 'provider']) {
+      if (req.body && Object.prototype.hasOwnProperty.call(req.body, k)) body[k] = req.body[k];
     }
-
+    if (body.enabled !== undefined) body.enabled = !!body.enabled;
+    const { changes } = await saveAutoRechargeConfig(req.prisma, req.user.id, body);
+    logAudit(req.prisma, {
+      userId: req.user.id,
+      actorId: req.user.id,
+      actorType: 'user',
+      action: 'credits.auto_recharge_update',
+      resourceType: 'user',
+      resourceId: String(req.user.id),
+      details: changes,
+      req,
+    });
     res.json({ success: true });
   } catch (error) {
+    if (error instanceof AutoRechargeConfigError) {
+      return res.status(error.status).json({ error: error.message });
+    }
     console.error('Error updating auto-recharge config:', error.message);
     res.status(500).json({ error: 'Failed to save auto-recharge settings' });
   }
@@ -1435,7 +1475,8 @@ const updateAutoRecharge = async (req, res) => {
 /**
  * One-click manual recharge using the saved card (off-session).
  * POST /api/credits/recharge-now
- * Body: { amount: number }
+ * Body: { amount: number, provider?: 'stripe' | 'azul' }
+ * `provider` left out = the processor auto-recharge charges.
  */
 const rechargeNow = async (req, res) => {
   try {
@@ -1444,10 +1485,18 @@ const rechargeNow = async (req, res) => {
     if (blocked) return res.status(409).json({ error: blocked });
 
     // Stripe and AZUL accounts pay by card; manual ones are topped up by hand.
-    const { mode } = await getEffectiveBilling(req.prisma, req.user.id).catch(() => ({ mode: 'platform' }));
-    const provider = cardProviderFor(mode);
-    if (!provider) {
+    const billing = await getEffectiveBilling(req.prisma, req.user.id).catch(() => ({ mode: 'platform' }));
+    const user = await req.prisma.user.findUnique({ where: { id: req.user.id } });
+    const allowed = paymentOptionsFor(billing);
+    if (allowed.length === 0) {
       return res.status(403).json({ error: MANUAL_BILLING_MSG });
+    }
+    let provider = chargeProviderFor(user, billing);
+    if (req.body?.provider !== undefined && req.body?.provider !== null && req.body?.provider !== '') {
+      if (!allowed.includes(req.body.provider)) {
+        return res.status(400).json({ error: 'Esa forma de pago no está disponible para esta cuenta.' });
+      }
+      provider = req.body.provider;
     }
     if (provider === 'stripe' && !(await getStripeConfigForUser(req.prisma, req.user.id)).isConfigured) {
       return res.status(400).json({ error: 'Payment processing is not configured' });
@@ -1457,12 +1506,11 @@ const rechargeNow = async (req, res) => {
       return res.status(400).json({ error: `Amount must be between $${CREDITS_MIN_AMOUNT} and $${CREDITS_MAX_AMOUNT}.` });
     }
 
-    const user = await req.prisma.user.findUnique({ where: { id: req.user.id } });
     if (!savedCardId(user, provider)) {
       return res.status(400).json({ error: 'No saved payment method. Add a card first.' });
     }
 
-    const result = await performOffSessionCharge(req.prisma, user, amount, 'manual_card');
+    const result = await performOffSessionCharge(req.prisma, user, amount, 'manual_card', null, { provider });
     // Stripe settles on the spot, so the credits are normally already in; a
     // charge still processing is settled by the webhook a moment later.
     const settled = result?.status === 'succeeded';
@@ -1506,6 +1554,7 @@ module.exports = {
   listCredits,
   purchaseCredits,
   setupCard,
+  azulCardPurchase,
   getAutoRecharge,
   updateAutoRecharge,
   rechargeNow,

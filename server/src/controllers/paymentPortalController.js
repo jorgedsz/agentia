@@ -9,7 +9,7 @@
 const crypto = require('crypto');
 const bcrypt = require('bcrypt');
 const { createCreditCheckout, createCardSetupCheckout, confirmStripeCheckout, confirmAzulOrder, CheckoutError } = require('../services/creditCheckout');
-const { getEffectiveBilling, isSelfServiceMode, cardProviderFor, paymentOptionsFor } = require('../utils/billingMode');
+const { getEffectiveBilling, isSelfServiceMode, chargeProviderFor, paymentOptionsFor } = require('../utils/billingMode');
 const { savedCardId } = require('../utils/savedCard');
 const { resolveCharge } = require('../utils/taxes');
 const { getAncestorPartners } = require('../utils/billingMode');
@@ -74,7 +74,7 @@ const getBilling = async (req, res) => {
 
     const billing = await getEffectiveBilling(req.prisma, user.id).catch(() => ({ mode: 'platform' }));
     const { mode } = billing;
-    const provider = cardProviderFor(mode);
+    const provider = chargeProviderFor(user, billing);
 
     // Branding comes from the partner above the account, so the page looks like
     // the provider the client actually deals with.
@@ -374,7 +374,7 @@ const getWallet = async (req, res) => {
       // Loading credit by choice, as opposed to paying off what is owed.
       canTopUp: isSelfServiceMode(mode),
       paymentOptions: paymentOptionsFor(billing),
-      hasCard: !!savedCardId(user, cardProviderFor(mode)),
+      hasCard: !!savedCardId(user, chargeProviderFor(user, billing)),
       // Approving from here is off unless the partner set a key for it.
       canApprove: !!user.budgetApprovalKey,
       min: MIN_PAYMENT,
@@ -532,6 +532,7 @@ const setApprovalKey = async (req, res) => {
 };
 
 module.exports = {
+  partnerBrandFor,
   getBilling,
   getPortalQuote,
   startCheckout,
