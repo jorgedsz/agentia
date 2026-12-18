@@ -284,6 +284,8 @@ app.use('/api/training', trainingRoutes);
 app.use('/api/playbook', playbookRoutes);
 app.use('/api/stripe', stripeRoutes);
 app.use('/api/azul', require('./routes/azul'));
+// Server-to-server API for the Nebo ERP (auto-recharge). OFF while ERP_API_CLAVE is unset.
+app.use('/api/erp', require('./routes/erp').crearRouterErp());
 app.use('/api/pay', paymentPortalRoutes);
 app.use('/api/billing-periods', billingPeriodRoutes);
 app.use('/api/invoices', invoiceRoutes);

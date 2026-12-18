@@ -13,7 +13,7 @@
 // its traffic is charged more, and sooner, without anyone touching a setting.
 
 const { decryptPHI } = require('../utils/phiEncryption');
-const { getEffectiveBilling, cardProviderFor } = require('./../utils/billingMode');
+const { getEffectiveBilling, chargeProviderFor } = require('./../utils/billingMode');
 const { savedCardId } = require('../utils/savedCard');
 const { recordAutoRechargeFailure, extractDeclineReason } = require('../utils/autoRecharge');
 
@@ -92,9 +92,10 @@ async function blockedReason(prisma, user, plan) {
   if (!plan.due) return null; // not blocked, simply not due
   if (plan.chargeAmount > MAX_CHARGE) return `the top-up would be $${plan.chargeAmount}, over the per-charge limit`;
 
-  const { mode } = await getEffectiveBilling(prisma, user.id).catch(() => ({ mode: 'platform' }));
-  // Stripe and AZUL accounts have a card; manual ones are loaded by hand.
-  const provider = cardProviderFor(mode);
+  const billing = await getEffectiveBilling(prisma, user.id).catch(() => ({ mode: 'platform' }));
+  // Stripe and AZUL accounts have a card; manual ones are loaded by hand. The
+  // card is the processor the account chose for automatic charges.
+  const provider = chargeProviderFor(user, billing);
   if (!provider) return 'the provider loads this account by hand';
 
   if (!savedCardId(user, provider)) return 'no saved card to charge';

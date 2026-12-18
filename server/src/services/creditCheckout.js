@@ -9,13 +9,18 @@
 // payment: whoever manages them tops the balance up by hand. A Stripe partner may
 // also accept AZUL; the buyer then picks one for each payment.
 
-const { getAncestorPartners, getEffectiveBilling, cardProviderFor, paymentOptionsFor } = require('../utils/billingMode');
-const { savedCardId } = require('../utils/savedCard');
+const { getAncestorPartners, getEffectiveBilling, cardProviderFor, paymentOptionsFor, chargeProviderFor } = require('../utils/billingMode');
+const { savedCardId, cardColumn } = require('../utils/savedCard');
 const azulPagos = require('./azulPagos');
 const { getStripeConfigForUser } = require('../utils/stripeConfig');
 const { resolveCharge } = require('../utils/taxes');
 
 const MANUAL_BILLING_MSG = 'Tu proveedor gestiona el saldo de tu cuenta. Contáctalo para recargar créditos.';
+
+// The range a credit purchase may take, $1 = 1 credit. The lower end is also
+// the "compra mínima" that saves an AZUL card (createAzulCardPurchase).
+const CREDITS_MIN_AMOUNT = 1;
+const CREDITS_MAX_AMOUNT = 10000;
 
 // Charges the platform makes on its own, as opposed to ones a person started.
 const AUTOMATIC_KINDS = new Set(['auto_recharge', 'cycle_topup']);
@@ -55,8 +60,8 @@ async function manualTopUpBlocker(prisma, userId) {
     return `Hay una recarga automática de ${money(inFlight.amount)} en curso. Espera a que se confirme antes de cargar saldo.`;
   }
 
-  const { mode } = await getEffectiveBilling(prisma, userId).catch(() => ({ mode: 'platform' }));
-  const hasCard = !!savedCardId(user, cardProviderFor(mode));
+  const billing = await getEffectiveBilling(prisma, userId).catch(() => ({ mode: 'platform' }));
+  const hasCard = !!savedCardId(user, chargeProviderFor(user, billing));
   if (user.autoRechargeEnabled && !user.cycleBillingEnabled && hasCard
       && user.autoRechargeThreshold > 0 && user.vapiCredits < user.autoRechargeThreshold) {
     // autoRechargeAmount is the pre-tax subtotal: it is what reaches the
@@ -147,8 +152,11 @@ async function nextPeriodFor(prisma, userId) {
  *
  * `provider` ('stripe' | 'azul') is the buyer's choice when the account offers
  * both; left out, the account's main processor is used.
+ *
+ * `saveCardSlot` ('primary' | 'backup') marks an AZUL purchase made to add a
+ * card: once approved, its card takes that slot (see applyAzulOrder).
  */
-async function createCreditCheckout(prisma, userId, amount, { successUrl, cancelUrl, provider: chosen, azul = azulPagos.cliente() }) {
+async function createCreditCheckout(prisma, userId, amount, { successUrl, cancelUrl, provider: chosen, saveCardSlot, azul = azulPagos.cliente() }) {
   const blocked = await manualTopUpBlocker(prisma, userId);
   if (blocked) throw new CheckoutError(blocked, 409);
 
@@ -185,11 +193,12 @@ async function createCreditCheckout(prisma, userId, amount, { successUrl, cancel
   }
   const provider = chosen || options[0];
   if (provider === 'azul') {
-    // The card is kept only where AZUL is the account's processor: under a Stripe
-    // partner nothing would ever charge it, so the buyer is not asked to leave it.
-    const saveCard = cardProviderFor(billing.mode, azul) === 'azul';
-    return createAzulCheckout(prisma, userId, charge, breakdown, { successUrl, azul, saveCard });
+    // Every AZUL purchase keeps its card: AZUL has no card-only checkout, so a
+    // purchase is the only way an account gets an AZUL card for auto-recharge -
+    // under a Stripe partner that accepts AZUL as well as on the platform.
+    return createAzulCheckout(prisma, userId, charge, breakdown, { successUrl, azul, saveCardSlot });
   }
+  if (saveCardSlot) throw new CheckoutError('Solo una compra con AZUL guarda la tarjeta así.');
 
   // Accounts under a partner billing through Stripe check out in that partner's
   // Stripe account.
@@ -259,10 +268,10 @@ async function createCreditCheckout(prisma, userId, amount, { successUrl, cancel
 /**
  * The AZUL branch of createCreditCheckout: a USD order in pagos-azul (which charges
  * the RD$ equivalent at the Central Bank's selling rate) paid on AZUL's payment
- * page. With `saveCard` the card is kept: AZUL has no card-only checkout, so the
- * first purchase is how an account gets a saved card. The webhook settles it.
+ * page. The card is always kept: AZUL has no card-only checkout, so a purchase is
+ * how an account gets a saved card. The webhook settles it.
  */
-async function createAzulCheckout(prisma, userId, charge, breakdown, { successUrl, azul, saveCard }) {
+async function createAzulCheckout(prisma, userId, charge, breakdown, { successUrl, azul, saveCardSlot }) {
   const period = await nextPeriodFor(prisma, userId);
   const purchase = await prisma.creditPurchase.create({
     data: {
@@ -274,6 +283,7 @@ async function createAzulCheckout(prisma, userId, charge, breakdown, { successUr
       status: 'pending',
       kind: 'manual',
       processor: 'azul',
+      ...(saveCardSlot ? { saveCardSlot: saveCardSlot === 'backup' ? 'backup' : 'primary' } : {}),
       ...period,
     },
   });
@@ -288,7 +298,7 @@ async function createAzulCheckout(prisma, userId, charge, breakdown, { successUr
       cliente: `u${userId}`,
       referencia: `NEBO-${purchase.id}`,
       descripcion: `${creditsLabel('manual')} ($${charge.subtotal})`,
-      guardarTarjeta: saveCard,
+      guardarTarjeta: true,
       retorno: retorno.toString(),
     });
   } catch (err) {
@@ -310,6 +320,30 @@ async function saveAzulCardIfNone(prisma, userId, tarjetaId) {
 }
 
 /**
+ * Where an approved AZUL order leaves its card. A purchase made to add a card
+ * (`saveCardSlot`) puts it in that slot, replacing what was there; the card it
+ * replaces is retired in pagos-azul so it can never be charged again. Any other
+ * purchase only fills an empty primary slot, as it always did.
+ */
+async function storeAzulCard(prisma, purchase, tarjetaId, azul) {
+  if (!tarjetaId) return;
+  const slot = purchase.saveCardSlot === 'backup' ? 'backup' : purchase.saveCardSlot === 'primary' ? 'primary' : null;
+  if (!slot) return saveAzulCardIfNone(prisma, purchase.userId, tarjetaId);
+
+  const user = await prisma.user.findUnique({ where: { id: purchase.userId } });
+  if (!user) return;
+  const column = cardColumn('azul', slot);
+  const replaced = user[column];
+  if (replaced === tarjetaId) return;
+  await prisma.user.update({ where: { id: purchase.userId }, data: { [column]: tarjetaId } });
+  const otherSlot = cardColumn('azul', slot === 'backup' ? 'primary' : 'backup');
+  if (replaced && user[otherSlot] !== replaced) {
+    await (azul || azulPagos.cliente()).retirarTarjeta(replaced)
+      .catch((err) => console.error(`[AZUL] could not retire replaced card of user ${purchase.userId}: ${err.message}`));
+  }
+}
+
+/**
  * Apply a pagos-azul order to its NEBO purchase. Shared by the webhook, the
  * portal's return and the scheduler's reconciliation, so they can never disagree.
  *
@@ -321,7 +355,7 @@ async function saveAzulCardIfNone(prisma, userId, tarjetaId) {
  * - anything else (pendiente, procesando, por-verificar): leave it pending.
  * An order whose reference is not this purchase is ignored. Returns { paid, credited }.
  */
-async function applyAzulOrder(prisma, purchase, orden, { settle } = {}) {
+async function applyAzulOrder(prisma, purchase, orden, { settle, azul } = {}) {
   const settleFn = settle || require('../utils/creditSettlement').settleCreditPurchase;
   if (orden.referencia && orden.referencia !== `NEBO-${purchase.id}`) {
     console.error(`[AZUL] order ${orden.id} belongs to ${orden.referencia}, not purchase ${purchase.id}: ignored`);
@@ -343,7 +377,7 @@ async function applyAzulOrder(prisma, purchase, orden, { settle } = {}) {
       await prisma.creditPurchase.update({ where: { id: purchase.id }, data: { azulOrdenId: orden.id } }).catch(() => {});
     }
     const credited = await settleFn(prisma, row, { payload: orden });
-    await saveAzulCardIfNone(prisma, purchase.userId, orden.tarjetaId);
+    await storeAzulCard(prisma, purchase, orden.tarjetaId, azul);
     return { paid: true, credited };
   }
   if (['declinada', 'cancelada', 'error'].includes(orden.estado)) {
@@ -379,7 +413,31 @@ async function confirmAzulOrder(prisma, purchase, { azul = azulPagos.cliente(), 
   } else {
     return { paid: false, credited: false };
   }
-  return applyAzulOrder(prisma, purchase, orden, { settle });
+  return applyAzulOrder(prisma, purchase, orden, { settle, azul });
+}
+
+/**
+ * "Agregar tarjeta AZUL con una compra mínima": AZUL cannot save a card without
+ * charging it, so the card is added through the smallest credit purchase there
+ * is (CREDITS_MIN_AMOUNT, plus the partner's tax on top when it collects one).
+ * The amount goes to the balance like any purchase; once approved, the card
+ * takes `slot`. NEBO never sees the card number: it is typed on AZUL's own page.
+ * Offered to every account that may pay with AZUL: platform accounts, and the
+ * clients of a Stripe partner that accepts AZUL.
+ * Returns what createCreditCheckout returns ({ provider: 'azul', checkoutUrl, ... }).
+ */
+async function createAzulCardPurchase(prisma, userId, { successUrl, cancelUrl, slot, azul = azulPagos.cliente() }) {
+  const billing = await getEffectiveBilling(prisma, userId).catch(() => ({ mode: 'platform' }));
+  if (!paymentOptionsFor(billing, azul).includes('azul')) {
+    throw new CheckoutError('Esta cuenta no puede pagar con AZUL.', 403);
+  }
+  return createCreditCheckout(prisma, userId, CREDITS_MIN_AMOUNT, {
+    successUrl,
+    cancelUrl,
+    provider: 'azul',
+    saveCardSlot: slot === 'backup' ? 'backup' : 'primary',
+    azul,
+  });
 }
 
 /**
@@ -394,7 +452,7 @@ async function createCardSetupCheckout(prisma, userId, slot, { successUrl, cance
   const provider = cardProviderFor(mode, azul);
   if (provider === null) throw new CheckoutError(MANUAL_BILLING_MSG, 403);
   if (provider === 'azul') {
-    throw new CheckoutError('Con AZUL la tarjeta se guarda al hacer tu primera compra de créditos.', 409);
+    throw new CheckoutError('Con AZUL la tarjeta se guarda al hacer una compra de créditos con AZUL (puede ser la compra mínima).', 409);
   }
 
   const stripe = await getStripeConfigForUser(prisma, userId);
@@ -486,12 +544,16 @@ async function reconcileStripePayment(prisma, userId, paymentIntentId) {
 module.exports = {
   CheckoutError,
   MANUAL_BILLING_MSG,
+  CREDITS_MIN_AMOUNT,
+  CREDITS_MAX_AMOUNT,
   creditsLabel,
   manualTopUpBlocker,
   resolveReceiptEmail,
   nextPeriodFor,
   createCreditCheckout,
   createCardSetupCheckout,
+  createAzulCardPurchase,
+  storeAzulCard,
   confirmAzulOrder,
   applyAzulOrder,
   saveAzulCardIfNone,

@@ -13,14 +13,14 @@ const AUTO_RECHARGE_MAX_FAILS = 3; // consecutive failures before auto-recharge 
  * first, then backup. Off-session charges try them in this order — if the
  * primary declines, the backup is tried next. `paymentMethodId` is a Stripe
  * PaymentMethod id or a pagos-azul tarjetaId; there is no member id.
- * Returns [{ paymentMethodId, memberId, slot }].
+ * Returns [{ paymentMethodId, memberId, slot, provider }].
  */
 function getSavedCards(user, provider = 'stripe') {
   const { savedCardId } = require('./savedCard');
   const cards = [];
   for (const slot of ['primary', 'backup']) {
     const id = savedCardId(user, provider, slot);
-    if (id) cards.push({ paymentMethodId: id, memberId: null, slot });
+    if (id) cards.push({ paymentMethodId: id, memberId: null, slot, provider });
   }
   return cards;
 }
