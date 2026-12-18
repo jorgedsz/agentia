@@ -426,12 +426,22 @@ async function confirmAzulOrder(prisma, purchase, { azul = azulPagos.cliente(), 
  * clients of a Stripe partner that accepts AZUL.
  * Returns what createCreditCheckout returns ({ provider: 'azul', checkoutUrl, ... }).
  */
-async function createAzulCardPurchase(prisma, userId, { successUrl, cancelUrl, slot, azul = azulPagos.cliente() }) {
+async function createAzulCardPurchase(prisma, userId, { successUrl, cancelUrl, slot, amount, azul = azulPagos.cliente() }) {
+  // `amount` (optional): credits to buy instead of the minimum, e.g. a first
+  // charge typed by hand. It goes to the balance like any purchase.
+  let credits = CREDITS_MIN_AMOUNT;
+  if (amount !== undefined && amount !== null && amount !== '') {
+    const a = Math.round(Number(amount) * 100) / 100;
+    if (!Number.isFinite(a) || a < CREDITS_MIN_AMOUNT || a > CREDITS_MAX_AMOUNT) {
+      throw new CheckoutError(`El monto debe estar entre $${CREDITS_MIN_AMOUNT} y $${CREDITS_MAX_AMOUNT}.`, 400);
+    }
+    credits = a;
+  }
   const billing = await getEffectiveBilling(prisma, userId).catch(() => ({ mode: 'platform' }));
   if (!paymentOptionsFor(billing, azul).includes('azul')) {
     throw new CheckoutError('Esta cuenta no puede pagar con AZUL.', 403);
   }
-  return createCreditCheckout(prisma, userId, CREDITS_MIN_AMOUNT, {
+  return createCreditCheckout(prisma, userId, credits, {
     successUrl,
     cancelUrl,
     provider: 'azul',

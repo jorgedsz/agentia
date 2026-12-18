@@ -1288,6 +1288,7 @@ const azulCardPurchase = async (req, res) => {
       successUrl: `${base}/dashboard?checkout=success`,
       cancelUrl: `${base}/dashboard?checkout=cancelled`,
       slot: req.body?.slot,
+      amount: req.body?.amount,
     });
     logAudit(req.prisma, {
       userId: req.user.id,

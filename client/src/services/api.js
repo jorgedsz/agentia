@@ -216,7 +216,7 @@ export const creditsAPI = {
   setupCard: (slot) => api.post('/credits/setup-card', slot ? { slot } : {}),
   // "Agregar tarjeta AZUL con una compra mínima": AZUL saves a card only from a
   // purchase, so this opens AZUL's page for the minimum amount (credited).
-  azulCard: (slot) => api.post('/credits/azul-card', slot ? { slot } : {}),
+  azulCard: (slot, amount) => api.post('/credits/azul-card', { ...(slot ? { slot } : {}), ...(amount ? { amount } : {}) }),
   removeCard: (slot, provider) => api.delete('/credits/card', { data: { slot, ...(provider ? { provider } : {}) } }),
   getAutoRecharge: () => api.get('/credits/auto-recharge'),
   updateAutoRecharge: (data) => api.put('/credits/auto-recharge', data),

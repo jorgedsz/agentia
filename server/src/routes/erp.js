@@ -211,8 +211,8 @@ function crearRouterErp({ env = process.env, azul, cardsOnFile, limit = 120 } = 
     }
   });
 
-  // POST /clients/:id/azul-card-link  Body: { slot?: 'primary' | 'backup' }
-  // The minimum AZUL purchase that saves the card; the URL is for the client.
+  // POST /clients/:id/azul-card-link  Body: { slot?: 'primary' | 'backup', amount?: number }
+  // An AZUL purchase that saves the card (the minimum, or `amount` credits); the URL is for the client.
   router.post('/clients/:id/azul-card-link', async (req, res) => {
     try {
       const user = await account(req, res);
@@ -230,6 +230,7 @@ function crearRouterErp({ env = process.env, azul, cardsOnFile, limit = 120 } = 
         successUrl: user.paymentToken ? `${back}?pago=ok` : `${back}?checkout=success`,
         cancelUrl: user.paymentToken ? `${back}?pago=cancelado` : `${back}?checkout=cancelled`,
         slot,
+        amount: req.body?.amount,
         ...(azul ? { azul } : {}),
       });
       logAudit(req.prisma, {
@@ -239,7 +240,7 @@ function crearRouterErp({ env = process.env, azul, cardsOnFile, limit = 120 } = 
         action: 'erp.azul_card_link',
         resourceType: 'credit_purchase',
         resourceId: String(result.purchaseId),
-        details: { amount: result.amount, slot },
+        details: { amount: result.amount, credits: result.breakdown?.subtotal, slot },
         req,
       });
       res.status(201).json({
