@@ -1053,7 +1053,7 @@ function AddCreditsModal({ setShowCreditModal, t, userRole, onCreditsUpdated }) 
   return (
     <>
     <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={(e) => { if (e.target === e.currentTarget) closeModal() }}>
-      <div className="bg-white dark:bg-dark-card rounded-2xl shadow-2xl w-full max-w-md" onClick={(e) => e.stopPropagation()}>
+      <div className="bg-white dark:bg-dark-card rounded-2xl shadow-2xl w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain" onClick={(e) => e.stopPropagation()}>
         {/* Header */}
         <div className="flex items-center justify-between p-5 border-b border-gray-200 dark:border-dark-border">
           <h2 className="text-lg font-semibold text-gray-900 dark:text-white">{branding.creditsLabel ? `+ ${branding.creditsLabel}` : (t('sidebar.addCredits') || 'Add Credits')}</h2>
@@ -1386,7 +1386,7 @@ function AddCreditsModal({ setShowCreditModal, t, userRole, onCreditsUpdated }) 
     {/* Confirm off-session charge */}
     {confirmRecharge != null && (
       <div className="fixed inset-0 bg-black/60 z-[60] flex items-center justify-center p-4" onClick={(e) => { if (e.target === e.currentTarget) { setConfirmRecharge(null); setConfirmQuote(null) } }}>
-        <div className="bg-white dark:bg-dark-card rounded-2xl shadow-2xl w-full max-w-sm p-5" onClick={(e) => e.stopPropagation()}>
+        <div className="bg-white dark:bg-dark-card rounded-2xl shadow-2xl w-full max-w-sm p-5 max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain" onClick={(e) => e.stopPropagation()}>
           <h3 className="text-base font-semibold text-gray-900 dark:text-white mb-2">
             {t('credits.confirmRechargeTitle') || 'Confirmar recarga'}
           </h3>
