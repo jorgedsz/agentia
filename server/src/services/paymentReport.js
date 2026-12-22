@@ -154,7 +154,11 @@ async function buildPaymentReport(prisma, purchase) {
   };
 }
 
-function renderPaymentReportHtml(report, { brandName, accountName, paidAt }) {
+// `summaryOnly` stops after the payment and the period it covers: no totals,
+// no other charges, no day-by-day detail. The invoice email uses it, because
+// the invoice already states the amount and the client only wants to know
+// what the payment covers.
+function renderPaymentReportHtml(report, { brandName, accountName, paidAt, summaryOnly = false }) {
   const { period, totals, days, detailed } = report;
 
   const rows = days.map((day) => {
@@ -209,6 +213,7 @@ function renderPaymentReportHtml(report, { brandName, accountName, paidAt }) {
       Hasta ${escape(fmtDay(period.end))} · ${escape(fmtTime(period.end))}
     </p>
     <p style="font-size:12px;color:#6b7280;margin:0 0 20px">Horas en zona ${escape(report.timezone)}.</p>
+  ` + (summaryOnly ? `</div>` : `
 
     <table style="width:100%;border-collapse:collapse;margin-bottom:20px;font-size:14px">
       <tr>
@@ -265,7 +270,7 @@ function renderPaymentReportHtml(report, { brandName, accountName, paidAt }) {
     <p style="font-size:12px;color:#9ca3af;margin-top:24px">
       El recibo del pago lo envía Stripe por separado. Este correo es el detalle de lo que cubre ese pago.
     </p>
-  </div>`;
+  </div>`);
 }
 
 /**
