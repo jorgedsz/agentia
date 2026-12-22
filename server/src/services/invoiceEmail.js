@@ -110,13 +110,17 @@ async function sendInvoiceEmail(prisma, invoiceRow, { purchase = null, to = null
           brandName: partnerBrandName,
           accountName: client?.companyName || client?.name || client?.email || accountName,
           paidAt: invoice.paidAt ? new Date(invoice.paidAt) : new Date(),
+          // Only the payment and the period it covers: the invoice attached
+          // already carries the amounts (Ed, 2026-12-22).
+          summaryOnly: true,
         });
     } else {
       html = renderIntroHtml({ invoice, accountName, issuerName, withReport: false });
     }
 
     const pdf = await renderInvoicePdf(invoice);
-    const subject = `${test ? '[PRUEBA] ' : ''}Factura ${invoice.number} · ${money(invoice.total, invoice.currency)}${accountName ? ` · ${accountName}` : ''}`;
+    // No amount in the subject (Ed, 2026-12-22): it is in the invoice itself.
+    const subject = `${test ? '[PRUEBA] ' : ''}Factura ${invoice.number}${accountName ? ` · ${accountName}` : ''}`;
 
     const attachments = [{ filename: pdf.filename, contentType: 'application/pdf', content: pdf.buffer }];
     let result;

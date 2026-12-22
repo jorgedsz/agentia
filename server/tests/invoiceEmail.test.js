@@ -111,9 +111,14 @@ test('the automatic send goes to the receipt address, copies the issuer and atta
   assert.deepStrictEqual(mail.cc, ['admin@nebo.test']);
   // From the ISSUER's own account (the profile's owner), never walked or defaulted.
   assert.strictEqual(mail.senderUserId, 14);
-  assert.match(mail.subject, /^Factura FAC-000007 · USD 1600\.00/);
+  // No amount in the subject: it is in the invoice.
+  assert.strictEqual(mail.subject, 'Factura FAC-000007 · JH ELECTROALAMBRES');
   assert.match(mail.html, /Adjuntamos la factura <strong>FAC-000007<\/strong>/);
+  // The report goes as far as the payment and the period it covers, and stops.
   assert.match(mail.html, /Reporte de consumo pagado/);
+  assert.match(mail.html, /Pago recibido/);
+  assert.match(mail.html, /Período cubierto/);
+  assert.doesNotMatch(mail.html, /Total del período|Detalle por día|Consumo del período|Otros cobros|recibo del pago lo envía Stripe/);
   assert.strictEqual(mail.attachments.length, 1);
   assert.strictEqual(mail.attachments[0].filename, 'FAC-000007.pdf');
   assert.strictEqual(mail.attachments[0].contentType, 'application/pdf');
@@ -307,4 +312,20 @@ test('correo-servicio: no mailbox connected there → no-sender, and the report 
   assert.strictEqual(result.code, 'no-sender');
   assert.strictEqual(prisma._writes.invoice.length, 0);
   assert.strictEqual(prisma._writes.purchase.length, 0);
+});
+
+test('the usage report on its own still carries the full detail', () => {
+  const { renderPaymentReportHtml } = require('../src/services/paymentReport');
+  const report = {
+    period: { start: new Date('2026-12-10T14:39:00Z'), end: new Date('2026-12-17T13:00:00Z') },
+    totals: { paid: 1600, calls: 1, callsCost: 1, messages: 2, messagesCost: 2, usage: 3, total: 3, otherCharges: 0, credits: 0, taxAmount: 0 },
+    days: [], detailed: true, otherCharges: [], timezone: 'America/Bogota',
+  };
+  const full = renderPaymentReportHtml(report, { brandName: 'Nebo AI', accountName: 'JH', paidAt: new Date('2026-12-17T13:00:40Z') });
+  assert.match(full, /Total del período/);
+  assert.match(full, /Detalle por día/);
+  const short = renderPaymentReportHtml(report, { brandName: 'Nebo AI', accountName: 'JH', paidAt: new Date('2026-12-17T13:00:40Z'), summaryOnly: true });
+  assert.match(short, /Período cubierto/);
+  assert.doesNotMatch(short, /Total del período|Detalle por día/);
+  assert.strictEqual((short.match(/<div/g) || []).length, (short.match(/<\/div>/g) || []).length);
 });
