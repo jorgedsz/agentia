@@ -1173,17 +1173,44 @@ async function triggerAutoRecharge(prisma, userId, deps = {}) {
 }
 
 // ── Auto-recharge background scheduler ──
-// triggerAutoRecharge only runs right after a voice call is billed. That misses
-// balances that drop via chatbot messages, manual adjustments, or that simply sit
-// below the threshold with no new calls. This scheduler was built to sweep those
-// accounts, but its candidate query only ever matched cards saved with the card
-// provider removed in 2026-11, so Stripe accounts were never swept here — they
-// top up from the call webhook alone. The candidate sweep went with that
-// provider; what remains is releasing stale pendings, which Stripe needs too.
+// triggerAutoRecharge runs right after a voice call is billed. That alone misses
+// balances that drop via chatbot messages, the monthly infrastructure cost or
+// manual adjustments, so this timer also sweeps every account that has
+// auto-recharge on, whichever processor (Stripe or AZUL) holds its card. The
+// earlier sweep only matched cards of the provider removed in 2026-11 and went
+// away with it.
 const AUTO_RECHARGE_SCAN_INTERVAL_MS = 2 * 60 * 1000; // every 2 minutes
+// After a declined charge the sweep waits this long before trying again. A call
+// still retries after the normal cooldown; without this gap the timer alone would
+// burn the 3 strikes that switch auto-recharge off in about 15 minutes.
+const AUTO_RECHARGE_SWEEP_RETRY_MS = 60 * 60 * 1000;
 let autoRechargeScannerInterval = null;
 
-async function processAutoRecharges(prisma) {
+/**
+ * Start an auto-recharge for every account that is below its threshold. It only
+ * picks candidates: triggerAutoRecharge re-reads the account and applies every
+ * guard (card, cooldown, pending charge, daily cap, atomic claim), so a call
+ * ending at the same moment cannot charge twice.
+ */
+async function sweepLowBalances(prisma, deps = {}) {
+  const accounts = await prisma.user.findMany({
+    where: {
+      autoRechargeEnabled: true,
+      cycleBillingEnabled: false,
+      autoRechargeThreshold: { gt: 0 },
+      autoRechargeAmount: { gt: 0 },
+    },
+    select: { id: true, vapiCredits: true, autoRechargeThreshold: true, autoRechargeLastErrorAt: true },
+  });
+  const retryBefore = Date.now() - AUTO_RECHARGE_SWEEP_RETRY_MS;
+  for (const a of accounts) {
+    if (a.vapiCredits >= a.autoRechargeThreshold) continue;
+    if (a.autoRechargeLastErrorAt && new Date(a.autoRechargeLastErrorAt).getTime() > retryBefore) continue;
+    await triggerAutoRecharge(prisma, a.id, deps);
+  }
+}
+
+async function processAutoRecharges(prisma, deps = {}) {
   try {
     // AZUL purchases whose result never arrived (lost webhook, or AZUL could not
     // confirm a card charge): ask pagos-azul for the order before anything is
@@ -1229,6 +1256,10 @@ async function processAutoRecharges(prisma) {
       where: { kind: { in: ['auto_recharge', 'manual_card'] }, status: 'pending', processor: null, createdAt: { lt: staleBefore } },
       data: { status: 'failed', errorMessage: 'El proveedor de pago nunca confirmó este cobro (webhook no recibido).' },
     }).catch(() => {});
+
+    // Last, once lost charges are reconciled: a payment just confirmed above has
+    // already raised the balance.
+    await sweepLowBalances(prisma, deps);
   } catch (err) {
     console.error('[Auto-Recharge] Scanner error:', err.message);
   }

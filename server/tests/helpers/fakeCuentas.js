@@ -38,6 +38,7 @@ function coincide(row, where = {}) {
       if ('lt' in v && !(row[k] != null && row[k] < v.lt)) return false;
       if ('gte' in v && !(row[k] != null && row[k] >= v.gte)) return false;
       if ('in' in v && !v.in.includes(row[k])) return false;
+      if ('gt' in v && !(row[k] > v.gt)) return false;
       if ('not' in v && row[k] === v.not) return false;
       continue;
     }
